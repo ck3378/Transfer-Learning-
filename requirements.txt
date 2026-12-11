@@ -1,0 +1,10 @@
+# torch / torchvision are preinstalled on Colab; install them locally yourself (CPU build is fine for smoke tests).
+torch
+torchvision
+timm            # supervised ViT-B/16
+open_clip_torch # CLIP ViT-B/16
+pandas
+numpy
+scikit-learn
+matplotlib
+tqdm

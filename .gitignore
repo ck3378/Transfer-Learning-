@@ -1,0 +1,27 @@
+# --- Data & large artifacts: live on shared Google Drive (NNDL_Project/), not in git ---
+data/*.zip
+data/train_images/
+data/test_images/
+data/__MACOSX/
+features/
+checkpoints/
+results/
+submissions/
+*.pt
+*.pth
+*.npy
+*.npz
+
+# Leftover pre-reorg folder (safe to delete locally)
+Project/
+
+# Python / Jupyter
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
