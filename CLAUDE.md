@@ -66,6 +66,8 @@ Loss: L = CE_super + λ·CE_sub.
 - Probability for novel (for CE): p_novel = sigmoid((τ − s(x))/t); known classes get (1 − p_novel)·p̂(c). Tune τ, t on validation.
 
 ### Validation split (also an experiment for the report)
+**Status: only the random stratified split exists (`splits/random_seed0.json`). The plan below is an unconfirmed
+draft — check with Alex before implementing the novelty-aware split.**
 - Starter code uses a random 90/10 split — contains no novel images, can't tune thresholds. Keep it as the "naive" condition.
 - Novelty-aware split: hold out whole subclasses within the 3 superclasses, plus a novel-superclass proxy
   (outside images, e.g. CIFAR non-animal classes). Optional check: leave-one-superclass-out.
@@ -80,16 +82,19 @@ Loss: L = CE_super + λ·CE_sub.
 5. Novelty score comparison
 
 ## Code layout
+Working now (LP baseline): `run.py` → cached features → split → train heads → metrics → results JSON.
 ```
-data.py       # Dataset returning (image, y_super, y_sub); per-backbone normalization; 64→224 resize; splits
-model.py      # load_backbone(name) → 768-dim z; DualHeadModel; freeze/unfreeze
-train.py      # joint loss; LP/FT/LP-FT; mixed precision; checkpoint + resume
-evaluate.py   # features/logits, temperature scaling, novelty scores, thresholds, metrics, per-image scores saved
-wise_ft.py    # weight interpolation sweep
-run.py        # CLI: --backbone --strategy --seed --root ; writes results/<backbone>_<strategy>_<seed>.json
-make_submission.py  # leaderboard CSV
-colab_runner.ipynb  # mount Drive, clone repo, pip install, run.py
+data.py             # ImageDataset, get_transform(spec), get_split() [random only so far]  — IMPLEMENTED
+model.py            # BACKBONES registry → (module, spec); Heads (with standardization buffers); DualHeadModel  — IMPLEMENTED
+extract_features.py # frozen backbone → <out>/features/<bb>_<train|test>.pt  — IMPLEMENTED
+train.py            # train_linear_probe  — IMPLEMENTED; FT / LP-FT TODO
+evaluate.py         # leaderboard_metrics, per_superclass, known_class_ce  — IMPLEMENTED; novelty/rejection/temp scaling TODO
+run.py              # CLI --backbone --strategy --split --seed --root --out [--limit]  — IMPLEMENTED (lp only)
+wise_ft.py, make_submission.py  # stubs
+colab_runner.ipynb  # setup + connection test + baseline cell
 ```
+Local smoke test: `.venv/bin/python run.py --backbone clip --root data --out /tmp/smoke --limit 200 --epochs 20`
+CLIP must load as `ViT-B-16-quickgelu` (OpenAI weights use QuickGELU; plain `ViT-B-16` silently mismatches).
 Conventions:
 - Code in GitHub; data, cached features, checkpoints, results on shared Google Drive (`NNDL_Project/`).
 - One JSON result per run (no shared CSV — avoids concurrent-write loss). Save the full config with each result.
@@ -111,6 +116,4 @@ Oquab 2024 (DINOv2), Radford 2021 (CLIP), Wortsman 2022 (WiSE-FT), Guo 2017 (cal
 Hendrycks & Gimpel 2017 (MSP), Liu 2020 (energy).
 
 ## Team split
-- Alex: model.py + train.py (LP/FT/LP-FT), method section
-- Teammate 2: data splits + evaluate.py (novelty, calibration), setup section
-- Teammate 3: run.py/submission/Colab runner, WiSE-FT, results tables + figures
+Not decided yet — don't assume who owns which file. (An earlier draft assigned files; Alex said it was wrong.)

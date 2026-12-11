@@ -1,23 +1,95 @@
-"""Backbones and the dual-head model.  Owner: Alex.
+"""Backbones (behind a registry) and the dual-head classifier.
 
-All three backbones are ViT-B and output a 768-dim feature z, so the heads are identical:
-    sup ViT-B/16   timm  "vit_base_patch16_224"
-    DINOv2 B/14    torch.hub "facebookresearch/dinov2", "dinov2_vitb14"
-    CLIP B/16      open_clip, 768-dim features BEFORE the projection layer
+To add a backbone: write a loader returning (module, spec) and add it to BACKBONES. Nothing else changes.
+Every backbone maps (B, 3, size, size) images -> z of shape (B, 768).
 """
+import torch
+import torch.nn as nn
 
-BACKBONES = ("supervised", "dinov2", "clip")
+from data import N_SUB, N_SUPER
+
 FEAT_DIM = 768
+IMAGENET_MEAN, IMAGENET_STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
+
+
+def _load_clip():
+    """CLIP ViT-B/16 (OpenAI weights). Image tower only, with the final projection removed.
+
+    CLIP's image tower ends in a linear projection 768 -> 512 into the shared image-text space.
+    Setting proj=None returns the 768-dim pooled feature before it, so all three backbones share z in R^768.
+    """
+    import open_clip
+    # "-quickgelu": OpenAI's weights were trained with the QuickGELU activation; the plain "ViT-B-16" config
+    # uses standard GELU, which silently produces slightly wrong features with these weights.
+    clip_model, _, _ = open_clip.create_model_and_transforms("ViT-B-16-quickgelu", pretrained="openai")
+    visual = clip_model.visual
+    visual.proj = None
+    mean, std = open_clip.OPENAI_DATASET_MEAN, open_clip.OPENAI_DATASET_STD
+    return visual, {"size": 224, "mean": tuple(mean), "std": tuple(std)}
+
+
+def _load_dinov2():
+    """DINOv2 ViT-B/14 (self-supervised). forward() returns the 768-dim CLS token. 224 = 16 patches of 14px."""
+    net = torch.hub.load("facebookresearch/dinov2", "dinov2_vitb14")
+    return net, {"size": 224, "mean": IMAGENET_MEAN, "std": IMAGENET_STD}
+
+
+def _load_supervised():
+    """Supervised ViT-B/16 (timm). num_classes=0 swaps the ImageNet classifier for identity -> pooled 768-dim z."""
+    import timm
+    net = timm.create_model("vit_base_patch16_224", pretrained=True, num_classes=0)
+    cfg = timm.data.resolve_model_data_config(net)  # this checkpoint's own mean/std (not always ImageNet's)
+    return net, {"size": cfg["input_size"][-1], "mean": tuple(cfg["mean"]), "std": tuple(cfg["std"])}
+
+
+BACKBONES = {"clip": _load_clip, "dinov2": _load_dinov2, "supervised": _load_supervised}
 
 
 def load_backbone(name: str):
-    """Return an nn.Module mapping images (B,3,224,224) -> z (B,768)."""
-    raise NotImplementedError
+    """Return (backbone_module, spec) where spec = {"size", "mean", "std"} for data.get_transform()."""
+    if name not in BACKBONES:
+        raise ValueError(f"unknown backbone {name!r}; choose from {list(BACKBONES)}")
+    net, spec = BACKBONES[name]()
+    return net.eval(), spec
 
 
-class DualHeadModel:  # nn.Module
-    """z -> (super_logits (B,3), sub_logits (B,87)). forward also returns z for novelty scores."""
+class Heads(nn.Module):
+    """Two linear heads on a shared feature z: superclass (3 known) and subclass (87 known).
+
+    Features are standardized with the training-set mean/std first. Backbones output features on very different
+    scales, and without this, one learning rate would be too big for some backbones and too small for others.
+    mu/sigma are buffers: saved in the state_dict and moved by .to(device), but never trained.
+    """
+
+    def __init__(self, feat_dim=FEAT_DIM):
+        super().__init__()
+        self.register_buffer("mu", torch.zeros(feat_dim))
+        self.register_buffer("sigma", torch.ones(feat_dim))
+        self.sup = nn.Linear(feat_dim, N_SUPER)
+        self.sub = nn.Linear(feat_dim, N_SUB)
+
+    def set_standardization(self, z_train):
+        self.mu.copy_(z_train.mean(0))
+        self.sigma.copy_(z_train.std(0).clamp_min(1e-6))
+
+    def forward(self, z):
+        z = (z - self.mu) / self.sigma
+        return self.sup(z), self.sub(z)
 
 
-def set_backbone_trainable(model, trainable: bool):
-    raise NotImplementedError
+class DualHeadModel(nn.Module):
+    """Full model: image -> backbone -> z -> heads. Used once fine-tuning (FT / LP-FT) is added."""
+
+    def __init__(self, backbone, heads):
+        super().__init__()
+        self.backbone, self.heads = backbone, heads
+
+    def forward(self, x):
+        z = self.backbone(x)
+        super_logits, sub_logits = self.heads(z)
+        return super_logits, sub_logits, z
+
+
+def set_backbone_trainable(model: DualHeadModel, trainable: bool):
+    for p in model.backbone.parameters():
+        p.requires_grad = trainable

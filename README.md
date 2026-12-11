@@ -5,7 +5,9 @@ Full plan and conventions: [`CLAUDE.md`](CLAUDE.md).
 
 ## Layout
 ```
-data.py  model.py  train.py  evaluate.py  wise_ft.py  run.py  make_submission.py   # code (stubs define the interfaces)
+run.py               # one experiment end to end: python run.py --backbone clip --strategy lp --root data --out <dir>
+data.py model.py extract_features.py train.py evaluate.py   # pipeline pieces (LP baseline working)
+wise_ft.py make_submission.py                               # stubs, not implemented yet
 splits/        # saved validation splits (committed — everyone uses the same one)
 data/          # CSVs committed; image zips + extracted images are gitignored (get them from Drive)
 docs/          # handout, competition spec, proposal
