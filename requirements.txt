@@ -8,3 +8,4 @@ numpy
 scikit-learn
 matplotlib
 tqdm
+pytest          # tests/ (python -m pytest tests -q)

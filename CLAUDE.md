@@ -66,8 +66,9 @@ Loss: L = CE_super + λ·CE_sub.
 - Probability for novel (for CE): p_novel = sigmoid((τ − s(x))/t); known classes get (1 − p_novel)·p̂(c). Tune τ, t on validation.
 
 ### Validation split (also an experiment for the report)
-**Status: only the random stratified split exists (`splits/random_seed0.json`). The plan below is an unconfirmed
-draft — check with Alex before implementing the novelty-aware split.**
+**Status: `random`, `novelty` (4 held-out subclasses per superclass) and `loso_<super>` (also one held-out superclass)
+are implemented in branch `tanmay/novelty-ft-pipeline` (PR pending Alex's review). The CIFAR outside-image proxy
+is NOT implemented; LOSO is used as the novel-superclass proxy instead.**
 - Starter code uses a random 90/10 split — contains no novel images, can't tune thresholds. Keep it as the "naive" condition.
 - Novelty-aware split: hold out whole subclasses within the 3 superclasses, plus a novel-superclass proxy
   (outside images, e.g. CIFAR non-animal classes). Optional check: leave-one-superclass-out.
@@ -82,15 +83,17 @@ draft — check with Alex before implementing the novelty-aware split.**
 5. Novelty score comparison
 
 ## Code layout
-Working now (LP baseline): `run.py` → cached features → split → train heads → metrics → results JSON.
+Working now: `run.py` → features → split → train (lp / ft / lpft) → argmax metrics + novelty report → results JSON.
 ```
-data.py             # ImageDataset, get_transform(spec), get_split() [random only so far]  — IMPLEMENTED
+data.py             # ImageDataset, get_transform / get_train_transform, get_split() [random, novelty, loso_*]  — IMPLEMENTED
 model.py            # BACKBONES registry → (module, spec); Heads (with standardization buffers); DualHeadModel  — IMPLEMENTED
 extract_features.py # frozen backbone → <out>/features/<bb>_<train|test>.pt  — IMPLEMENTED
-train.py            # train_linear_probe  — IMPLEMENTED; FT / LP-FT TODO
-evaluate.py         # leaderboard_metrics, per_superclass, known_class_ce  — IMPLEMENTED; novelty/rejection/temp scaling TODO
-run.py              # CLI --backbone --strategy --split --seed --root --out [--limit]  — IMPLEMENTED (lp only)
-wise_ft.py, make_submission.py  # stubs
+train.py            # train_linear_probe, finetune (FT / LP-FT, resumable checkpoints)  — IMPLEMENTED (FT only smoke-tested on CPU)
+evaluate.py         # leaderboard metrics; MSP/energy/centroid scores, temperature scaling, two-level rejection, p_novel, cross-fit report  — IMPLEMENTED
+run.py              # CLI --backbone --strategy {lp,ft,lpft} --split --seed --root --out [--limit] [--super_q_from_loso]  — IMPLEMENTED
+wise_ft.py          # WiSE-FT interpolation + per-alpha evaluation  — IMPLEMENTED (smoke-tested)
+make_submission.py  # leaderboard CSV from a run's heads + posthoc params  — IMPLEMENTED
+tests/              # pytest unit tests (splits, calibration, rejection rules, interpolation, CSV format)
 colab_runner.ipynb  # setup + connection test + baseline cell
 ```
 Local smoke test: `.venv/bin/python run.py --backbone clip --root data --out /tmp/smoke --limit 200 --epochs 20`
