@@ -8,6 +8,8 @@ Full plan and conventions: [`CLAUDE.md`](CLAUDE.md).
 run.py               # one experiment end to end (lp | ft | lpft):  python run.py --backbone clip --strategy lp --split novelty ...
 wise_ft.py           # WiSE-FT weight interpolation between an LP and an FT/LP-FT run (eval only)
 make_submission.py   # leaderboard CSV for a finished run (writes the file only; doesn't submit)
+analysis.py          # proposal metrics: nearest-centroid prototypes for novel subclasses, label-shift (prior) eval + EM
+analyze_runs.py      # builds the 3 x 4 backbone x strategy matrix + WiSE-FT curve from finished runs
 data.py model.py extract_features.py train.py evaluate.py   # pipeline pieces
 tests/         # fast unit tests, no GPU or weights needed:  python -m pytest tests -q
 splits/        # saved validation splits (committed — everyone uses the same ones)
@@ -24,6 +26,19 @@ Gitignored, and kept on the shared Drive `NNDL_Project/` instead: `features/`, `
 | `novelty` | 4 whole held-out subclasses per superclass (relabeled novel) + 10% of the rest | main model selection; tunes the subclass threshold |
 | `loso_bird` / `loso_dog` / `loso_reptile` | as `novelty`, plus one whole superclass held out (relabeled novel) | tunes/evaluates the superclass threshold |
 
+## Proposal → code
+| Proposal item | Where |
+|---|---|
+| Dual-head model, $\mathcal{L} = \mathcal{L}_{CE}(\hat y_{sup}, y_{sup}) + \lambda \mathcal{L}_{CE}(\hat y_{sub}, y_{sub})$ | `model.py` (`Heads`), `train.py`, `--lam` |
+| Backbones: supervised ViT-B/16, DINOv2 ViT-B/14, CLIP ViT-B/16 | `model.py` `BACKBONES` |
+| LP / FT / LP-FT | `run.py --strategy` `lp`, `ft`, `lpft` |
+| WiSE-FT $\theta_\alpha = (1-\alpha)\theta_0 + \alpha\theta_{FT}$ | `wise_ft.py` ($\theta_0$ = pretrained backbone + LP heads) |
+| Held-out unseen subclasses | `--split novelty` (and `loso_*` for a held-out superclass) |
+| Nearest-centroid prototype classification of novel subclasses | `analysis.prototype_accuracy` (1- and 5-shot, features only) |
+| Shifted class priors | `analysis.prior_shift_eval`: Dirichlet(0.5) resampling of val, argmax vs EM prior adaptation (Saerens et al. 2002) |
+| Seen superclass / subclass accuracy | `evaluate.evaluate_heads` |
+| 3 × 4 matrix | `analyze_runs.py` → `results_matrix.md`, `wise_curve.png` |
+
 ## Novelty rejection (evaluate.py)
 Every run computes three known-ness scores per head (max-softmax, energy, cosine to the nearest class centroid),
 fits temperature scaling, a two-level rejection threshold (super then sub), and a novel-class probability
@@ -35,7 +50,48 @@ superclass, so `--super_q_from_loso` transfers the superclass threshold from the
 gives about 28% novel-superclass images, about 51% novel subclasses of known superclasses, and only about 21% seen subclasses.
 Our thresholds, tuned only on our own validation splits, predict 79–81% novel subclass on the real test images, which agrees.
 
-## Results so far (linear probe, seed 0, val, cross-fit)
+## 3 × 4 matrix: backbone × adaptation strategy
+`novelty` split, seed 0, validation, % (AUROC is 0–1). Regenerate with `analyze_runs.py`; full table in
+[`docs/results_matrix.md`](docs/results_matrix.md). FT and LP-FT here are **5 epochs, batch 32, on a Mac (MPS)**, not the
+10-epoch Colab setting, and this is one seed with 540 seen val images (one image = 0.19 points), so differences
+under about 1 point are noise.
+
+| Backbone | Strategy | Sub acc seen (argmax) | Sub seen (w/ rejection) | Sub unseen (novel) | AUROC sub | Proto 1-shot (novel) | Proto 5-shot (novel) | NCM seen | Prior-shift argmax | Prior-shift EM |
+|---|---|---|---|---|---|---|---|---|---|---|
+| supervised | LP | 96.67 | 82.78 | 84.56 | 0.9469 | 99.37 | 99.77 | 93.7 | 96.84 | 98.15 |
+| supervised | FT | 98.33 | 89.26 | 87.22 | 0.9603 | 99.66 | 99.92 | 97.22 | 98.29 | 98.76 |
+| supervised | LP-FT | 98.7 | 89.07 | 82.78 | 0.947 | 99.68 | 99.88 | 96.48 | 98.75 | 98.83 |
+| supervised | WiSE(FT, α=0.5) | 98.52 | 89.07 | 85.11 | 0.9563 | 99.71 | 99.9 | 96.67 | 98.63 | 98.75 |
+| supervised | WiSE(LP-FT, α=0.5) | 98.89 | 88.33 | 83.89 | 0.948 | 99.67 | 99.86 | 95.93 | 99.04 | 98.97 |
+| dinov2 | LP | 97.78 | 89.07 | 81.67 | 0.9084 | 99.52 | 99.98 | 95.74 | 97.76 | 98.37 |
+| dinov2 | FT | 99.07 | 90.93 | 84.33 | 0.9287 | 99.54 | 99.87 | 98.7 | 98.85 | 99.0 |
+| dinov2 | LP-FT | 98.7 | 88.33 | 84.11 | 0.9165 | 99.76 | 99.99 | 98.33 | 98.84 | 99.01 |
+| dinov2 | WiSE(FT, α=0.5) | 98.89 | 90.37 | 84.44 | 0.9231 | 99.68 | 99.98 | 97.59 | 98.85 | 99.08 |
+| dinov2 | WiSE(LP-FT, α=0.5) | 98.52 | 89.44 | 84.78 | 0.9224 | 99.8 | 100.0 | 97.22 | 98.51 | 98.85 |
+| clip | LP | 97.41 | 73.52 | 82.56 | 0.8456 | 94.19 | 99.04 | 92.22 | 97.12 | 97.8 |
+| clip | FT | 98.7 | 92.22 | 84.33 | 0.9298 | 98.23 | 99.56 | 97.96 | 98.19 | 98.7 |
+| clip | LP-FT | 98.89 | 84.63 | 84.56 | 0.9039 | 98.36 | 99.77 | 97.22 | 98.77 | 98.92 |
+| clip | WiSE(FT, α=0.5) | 97.96 | 86.85 | 81.33 | 0.898 | 98.61 | 99.6 | 97.22 | 97.59 | 98.42 |
+| clip | WiSE(LP-FT, α=0.5) | 98.7 | 82.78 | 83.44 | 0.8873 | 98.14 | 99.65 | 96.67 | 98.61 | 99.06 |
+
+Columns: *argmax* never predicts novel; *w/ rejection* and *unseen* use the tuned novelty threshold (2-fold cross-fit);
+*Proto* = few-shot nearest-centroid accuracy among the 12 held-out subclasses, features only;
+*Prior-shift* = seen-subclass accuracy when val is resampled with Dirichlet(0.5) class priors, without and with EM prior adaptation.
+
+![WiSE-FT curves](docs/wise_curve.png)
+
+What the numbers say (all subject to the caveats above):
+- **Fine-tuning helps seen classes a little** (+1 to +2 points argmax subclass accuracy for every backbone) and helps
+  novelty rejection most for CLIP (AUROC 0.85 → 0.93, seen accuracy with rejection 73.5 → 92.2 under FT).
+- **No feature distortion shows up on this split.** Prototype accuracy on the held-out subclasses does not drop after
+  FT or LP-FT; for CLIP it rises (1-shot 94.2 → 98.2). Kumar et al.'s LP-FT > FT ordering is not reproduced:
+  plain FT is as good or better on the rejection metrics. A likely reason is that the held-out subclasses come from
+  the same image generator and the same three superclasses, so they are a mild shift.
+- **WiSE-FT at α = 0.5 does not beat its endpoints**; the curves are close to monotone in α.
+- **Prior shift costs little, and EM prior adaptation recovers part of it**: +0.1 to +1.3 points on average.
+- α = 0 reproduces LP and α = 1 reproduces the fine-tuned model on argmax accuracy, as it must.
+
+## Linear-probe detail (seed 0, val, cross-fit)
 `novelty` split. Bold = score `run.py` picked for that backbone.
 
 | Backbone | Score | AUROC sub | Seen sub | Unseen sub | CE sub (novel-aware) |
@@ -72,7 +128,10 @@ for bb in clip dinov2 supervised; do
 # FT / LP-FT / WiSE-FT: GPU (Colab). Run the matching lp run first; lpft starts from its heads.
 python run.py --backbone dinov2 --strategy lpft --split novelty --root data --out <dir>
 python wise_ft.py --backbone dinov2 --ft_strategy lpft --split novelty --root data --out <dir> --save_alphas 0.5
+# 3 x 4 matrix + WiSE curve from everything in <dir>
+python analyze_runs.py --out <dir> --root data
 ```
+On an Apple-silicon Mac, `--device mps --ft_epochs 5 --ft_batch_size 32` takes about 25 minutes per FT run.
 
 ## Setup
 Local (writing code + CPU smoke tests):

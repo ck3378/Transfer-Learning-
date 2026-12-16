@@ -93,6 +93,8 @@ evaluate.py         # leaderboard metrics; MSP/energy/centroid scores, temperatu
 run.py              # CLI --backbone --strategy {lp,ft,lpft} --split --seed --root --out [--limit] [--super_q_from_loso]  — IMPLEMENTED
 wise_ft.py          # WiSE-FT interpolation + per-alpha evaluation  — IMPLEMENTED (smoke-tested)
 make_submission.py  # leaderboard CSV from a run's heads + posthoc params  — IMPLEMENTED
+analysis.py         # proposal metrics: novel-subclass prototype (nearest-centroid) acc, prior-shift eval + EM  — IMPLEMENTED
+analyze_runs.py     # 3x4 backbone x strategy matrix + WiSE curve from finished runs  — IMPLEMENTED
 tests/              # pytest unit tests (splits, calibration, rejection rules, interpolation, CSV format)
 colab_runner.ipynb  # setup + connection test + baseline cell
 ```

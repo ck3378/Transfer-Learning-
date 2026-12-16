@@ -23,6 +23,7 @@ import os
 import torch
 
 import data
+from analysis import extra_metrics
 from evaluate import SCORES, evaluate_heads, make_context, novelty_report, novelty_score
 from extract_features import extract, extract_with, feature_path
 from model import DualHeadModel, Heads, load_backbone
@@ -198,6 +199,7 @@ def evaluate_and_save(cfg, run_name, heads, feats, split, history, features_name
                                     w_seen_super=cfg["w_seen_super"], w_seen_sub=cfg["w_seen_sub"],
                                     consistent=not cfg["no_consistent"], super_fallback_q=q)
     metrics["super_fallback_q"] = q
+    metrics.update(extra_metrics(heads, feats, split, seed=cfg["seed"]))   # prototype + prior-shift (analysis.py)
 
     def objective(r):     # pick the score with the best balanced cross-fit accuracy on val
         c = r["crossfit"]
@@ -225,6 +227,13 @@ def evaluate_and_save(cfg, run_name, heads, feats, split, history, features_name
     for name, s in m["per_superclass"].items():
         print(f"  {name:8s} n={s['n']:4d}  super {s['super_acc']}  sub {s['sub_acc']}")
     print(f"train: super {m['train']['super_overall']}  sub {m['train']['sub_overall']}")
+    pn = m["prototype_novel_sub"]
+    print(f"prototype acc on {pn['n_classes']} held-out subclasses: 1-shot {pn.get('1shot')}  5-shot {pn.get('5shot')}"
+          f"  |  seen NCM acc {m['seen_ncm_acc']}")
+    ps = m["prior_shift"]
+    if ps:
+        print(f"prior shift (Dir({ps['dirichlet_a']})): argmax {ps['shifted_acc_mean']} (worst {ps['shifted_acc_worst']})"
+              f"  EM-adapted {ps['em_acc_mean']} (worst {ps['em_acc_worst']})  balanced {ps['balanced_acc']}")
     print("\n=== novelty rejection (val, 2-fold cross-fit) ===")
     print(f"{'score':9s} {'AUROCsup':>8s} {'AUROCsub':>8s} {'sup_seen':>8s} {'sup_unsn':>8s} {'sub_seen':>8s} "
           f"{'sub_unsn':>8s} {'CEsup':>6s} {'CEsub':>6s} {'estTest':>7s}")

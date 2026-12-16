@@ -183,3 +183,30 @@ def test_test_image_order():
     if names is None:
         pytest.skip("test_images/ not unzipped")
     assert names[:3] == ["0.jpg", "1.jpg", "2.jpg"] and names[-1] == f"{len(names) - 1}.jpg"
+
+
+# ---------------------------------------------------------------- analysis.py (proposal: prototypes, prior shift)
+def test_prototype_accuracy_separable_and_chance():
+    from analysis import prototype_accuracy
+    g = torch.Generator().manual_seed(0)
+    means = torch.randn(4, 16, generator=g) * 10
+    y = torch.arange(4).repeat_interleave(20)
+    z = means[y] + 0.1 * torch.randn(80, 16, generator=g)
+    r = prototype_accuracy(torch.randn(200, 16, generator=g), z, y, shots=(1,), episodes=5)
+    assert r["1shot"] == 100.0 and r["n_classes"] == 4
+    noise = torch.randn(80, 16, generator=g)        # no class signal -> about chance (25%)
+    r = prototype_accuracy(torch.randn(200, 16, generator=g), noise, y, shots=(5,), episodes=50)
+    assert 10 < r["5shot"] < 45
+
+
+def test_em_prior_adaptation_recovers_prior():
+    from analysis import em_prior_adaptation
+    # two classes, equal training priors; the true test prior is 0.9 / 0.1 and the classifier is calibrated
+    g = torch.Generator().manual_seed(0)
+    y = (torch.rand(20000, generator=g) < 0.1).long()
+    x = torch.randn(20000, generator=g) + 2.0 * y            # class 1 shifted by 2
+    lik = torch.stack([torch.exp(-0.5 * x ** 2), torch.exp(-0.5 * (x - 2) ** 2)], 1)
+    probs = lik / lik.sum(1, keepdim=True)                    # posterior under the 0.5 / 0.5 training prior
+    p_new = em_prior_adaptation(probs, torch.tensor([0.5, 0.5]))
+    assert abs(float(p_new.mean(0)[1]) - 0.1) < 0.02
+    assert (p_new.argmax(1) == y).float().mean() > (probs.argmax(1) == y).float().mean()
