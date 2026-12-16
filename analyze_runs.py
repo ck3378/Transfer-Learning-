@@ -77,6 +77,45 @@ def wise_rows(out, bb, split, seed):
     return sorted(rows, key=lambda x: (x["ft"], x["alpha"]))
 
 
+def seed_table(a):
+    """LP over several seeds. A seed changes which subclasses are held out and the 10% val sample, so the std here
+    is the noise floor that single-seed differences in the matrix have to clear."""
+    import statistics as st
+    s2s = data.sub_to_super(data.load_train_table(a.root))
+    keys = [("argmax_sub_seen", "Sub seen (argmax)"), ("rej_sub_seen", "Sub seen (w/ rejection)"),
+            ("rej_sub_unseen", "Sub unseen (novel)"), ("auroc_msp", "AUROC msp"), ("auroc_energy", "AUROC energy"),
+            ("auroc_centroid", "AUROC centroid"), ("proto1", "Proto 1-shot"), ("ps_arg", "Prior-shift argmax"),
+            ("ps_em", "Prior-shift EM")]
+    lines = [f"# LP on the `{a.split}` split, mean ± std over seeds {a.seeds}", "",
+             "| Backbone | n | " + " | ".join(k[1] for k in keys) + " |", "|---|---|" + "---|" * len(keys)]
+    raw = {}
+    for bb in a.backbones:
+        rows = []
+        for seed in a.seeds:
+            heads, feats = load_run(a.out, f"{bb}_lp_{a.split}_s{seed}")
+            if heads is None:
+                continue
+            m = summarize(heads, feats, data.get_split(a.root, a.split, seed), s2s, seed)
+            ps = m.get("prior_shift") or {}
+            rows.append({**m, **{f"auroc_{k}": v for k, v in m["auroc_sub_all"].items()},
+                         "proto1": m["prototype_novel_sub"].get("1shot"),
+                         "ps_arg": ps.get("shifted_acc_mean"), "ps_em": ps.get("em_acc_mean")})
+        if not rows:
+            continue
+        raw[bb] = rows
+        cells = []
+        for k, _ in keys:
+            v = [r[k] for r in rows]
+            d = 3 if k.startswith("auroc") else 1
+            cells.append(f"{st.mean(v):.{d}f} ± {st.stdev(v) if len(v) > 1 else 0:.{d}f}")
+        lines.append(f"| {bb} | {len(rows)} | " + " | ".join(cells) + " |")
+    with open(os.path.join(a.out, "results_seeds.md"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    with open(os.path.join(a.out, "results_seeds.json"), "w") as f:
+        json.dump(raw, f, indent=2, default=str)
+    print("\n".join(lines) + "\n")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -84,12 +123,17 @@ def main(argv=None):
     ap.add_argument("--split", default="novelty")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--wise_alpha", type=float, default=0.5, help="alpha shown in the WiSE-FT row of the matrix")
+    ap.add_argument("--seeds", type=int, nargs="*", default=[],
+                    help="also write results_seeds.md: LP mean +- std over these seeds (each seed = different held-out subclasses)")
+    ap.add_argument("--backbones", nargs="+", default=["supervised", "dinov2", "clip"])
     a = ap.parse_args(argv)
+    if a.seeds:
+        seed_table(a)
     split = data.get_split(a.root, a.split, a.seed)
     s2s = data.sub_to_super(data.load_train_table(a.root))
 
     table, wise = {}, {}
-    for bb in ["supervised", "dinov2", "clip"]:
+    for bb in a.backbones:
         for st in STRATS:
             run = f"{bb}_{st}_{a.split}_s{a.seed}"
             heads, feats = load_run(a.out, run)
@@ -116,7 +160,7 @@ def main(argv=None):
              "Prior-shift = seen-subclass accuracy under Dirichlet(0.5) resampled class priors, mean of 50 draws.", "",
              "| Backbone | Strategy | " + " | ".join(c[1] for c in cols) + " |",
              "|---|---|" + "---|" * len(cols)]
-    for bb in ["supervised", "dinov2", "clip"]:
+    for bb in a.backbones:
         for st in STRATS:
             if (bb, st) in table:
                 m = flat(table[(bb, st)])
@@ -135,7 +179,7 @@ def main(argv=None):
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         fig, axes = plt.subplots(1, 2, figsize=(10, 3.8), sharex=True)
-        colors = {"supervised": "#2a78b5", "dinov2": "#d9822b", "clip": "#3a9a5b"}
+        colors = {"supervised": "#2a78b5", "dinov2": "#d9822b", "clip": "#3a9a5b", "scratch": "#777777"}
         for bb, rows in wise.items():
             for ft, ls in (("lpft", "-"), ("ft", "--")):
                 r = [x for x in rows if x["ft"] == ft]

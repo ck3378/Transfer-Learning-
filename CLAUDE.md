@@ -86,7 +86,7 @@ is NOT implemented; LOSO is used as the novel-superclass proxy instead.**
 Working now: `run.py` → features → split → train (lp / ft / lpft) → argmax metrics + novelty report → results JSON.
 ```
 data.py             # ImageDataset, get_transform / get_train_transform, get_split() [random, novelty, loso_*]  — IMPLEMENTED
-model.py            # BACKBONES registry → (module, spec); Heads (with standardization buffers); DualHeadModel  — IMPLEMENTED
+model.py            # BACKBONES registry (clip, dinov2, supervised, scratch CNN) → (module, spec); Heads (with standardization buffers); DualHeadModel  — IMPLEMENTED
 extract_features.py # frozen backbone → <out>/features/<bb>_<train|test>.pt  — IMPLEMENTED
 train.py            # train_linear_probe, finetune (FT / LP-FT, resumable checkpoints)  — IMPLEMENTED (FT only smoke-tested on CPU)
 evaluate.py         # leaderboard metrics; MSP/energy/centroid scores, temperature scaling, two-level rejection, p_novel, cross-fit report  — IMPLEMENTED

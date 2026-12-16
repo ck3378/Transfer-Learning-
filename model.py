@@ -42,7 +42,36 @@ def _load_supervised():
     return net, {"size": cfg["input_size"][-1], "mean": tuple(cfg["mean"]), "std": tuple(cfg["std"])}
 
 
-BACKBONES = {"clip": _load_clip, "dinov2": _load_dinov2, "supervised": _load_supervised}
+class ScratchCNN(nn.Module):
+    """Small CNN trained from scratch: the "no transfer" reference (build-up step 0). Four stages of
+    [conv3x3 -> BatchNorm -> ReLU] x 2 + 2x2 max-pool take 64x64 images to a 4x4 map; global average pooling
+    gives z in R^768, the same size as the ViT features, so the heads and all evaluation code are shared."""
+
+    def __init__(self, widths=(64, 128, 256, FEAT_DIM)):
+        super().__init__()
+        layers, c_in = [], 3
+        for c in widths:
+            for _ in range(2):
+                layers += [nn.Conv2d(c_in, c, 3, padding=1, bias=False), nn.BatchNorm2d(c), nn.ReLU(inplace=True)]
+                c_in = c
+            layers.append(nn.MaxPool2d(2))
+        self.features = nn.Sequential(*layers)
+
+    def forward(self, x):
+        return self.features(x).mean((2, 3))
+
+
+def _load_scratch():
+    """Randomly initialized CNN (no pretraining). Seeded so every call returns the same initial weights: the LP
+    run (random features), the FT run (training from scratch) and WiSE-FT all need the same theta_0."""
+    state = torch.random.get_rng_state()
+    torch.manual_seed(0)
+    net = ScratchCNN()
+    torch.random.set_rng_state(state)
+    return net, {"size": 64, "mean": (0.5, 0.5, 0.5), "std": (0.5, 0.5, 0.5)}
+
+
+BACKBONES = {"clip": _load_clip, "dinov2": _load_dinov2, "supervised": _load_supervised, "scratch": _load_scratch}
 
 
 def load_backbone(name: str):

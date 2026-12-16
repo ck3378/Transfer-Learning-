@@ -58,6 +58,8 @@ under about 1 point are noise.
 
 | Backbone | Strategy | Sub acc seen (argmax) | Sub seen (w/ rejection) | Sub unseen (novel) | AUROC sub | Proto 1-shot (novel) | Proto 5-shot (novel) | NCM seen | Prior-shift argmax | Prior-shift EM |
 |---|---|---|---|---|---|---|---|---|---|---|
+| scratch | LP | 68.33 | 34.63 | 85.11 | 0.6804 | 38.65 | 57.6 | 39.26 | 67.14 | 71.79 |
+| scratch | FT | 92.59 | 75.74 | 82.67 | 0.8705 | 86.05 | 96.24 | 92.41 | 92.62 | 95.02 |
 | supervised | LP | 96.67 | 82.78 | 84.56 | 0.9469 | 99.37 | 99.77 | 93.7 | 96.84 | 98.15 |
 | supervised | FT | 98.33 | 89.26 | 87.22 | 0.9603 | 99.66 | 99.92 | 97.22 | 98.29 | 98.76 |
 | supervised | LP-FT | 98.7 | 89.07 | 82.78 | 0.947 | 99.68 | 99.88 | 96.48 | 98.75 | 98.83 |
@@ -90,6 +92,24 @@ What the numbers say (all subject to the caveats above):
 - **WiSE-FT at α = 0.5 does not beat its endpoints**; the curves are close to monotone in α.
 - **Prior shift costs little, and EM prior adaptation recovers part of it**: +0.1 to +1.3 points on average.
 - α = 0 reproduces LP and α = 1 reproduces the fine-tuned model on argmax accuracy, as it must.
+- **From-scratch CNN reference** (`--backbone scratch`, 40 epochs): 92.6% seen subclass accuracy, so the task is
+  learnable without pretraining, but its novelty detection (AUROC 0.87) and its features for unseen subclasses
+  (1-shot prototype 86%) are clearly behind every pretrained backbone. The "LP" row for scratch is a linear probe on
+  the *random* network, a floor.
+
+### How much do these numbers move between seeds?
+LP only (cheap), 5 seeds; each seed holds out a different set of 12 subclasses. Full table: [`docs/results_seeds.md`](docs/results_seeds.md).
+
+| Backbone | n | Sub seen (argmax) | Sub seen (w/ rejection) | Sub unseen (novel) | AUROC msp | AUROC energy | AUROC centroid | Proto 1-shot | Prior-shift argmax | Prior-shift EM |
+|---|---|---|---|---|---|---|---|---|---|---|
+| supervised | 5 | 96.7 ± 0.4 | 84.3 ± 4.6 | 82.0 ± 6.0 | 0.875 ± 0.056 | 0.891 ± 0.046 | 0.925 ± 0.038 | 96.4 ± 1.8 | 96.6 ± 0.3 | 97.5 ± 0.4 |
+| dinov2 | 5 | 97.5 ± 0.8 | 87.0 ± 3.2 | 82.4 ± 6.9 | 0.892 ± 0.051 | 0.910 ± 0.040 | 0.902 ± 0.049 | 97.1 ± 1.8 | 97.2 ± 0.8 | 98.0 ± 0.6 |
+| clip | 5 | 96.1 ± 1.2 | 73.3 ± 4.5 | 81.5 ± 4.8 | 0.852 ± 0.043 | 0.819 ± 0.064 | 0.834 ± 0.049 | 91.2 ± 3.1 | 95.7 ± 1.3 | 96.6 ± 1.2 |
+
+The held-out-class metrics (rejection accuracy, AUROC) vary by 3–7 points / 0.04–0.06 AUROC across seeds, far more than
+argmax accuracy (about 1 point). So in the single-seed matrix above, only large gaps are trustworthy: CLIP-LP's low seen
+accuracy under rejection, pretrained vs scratch, and the EM gain (about +0.9 points in every seed average). Which novelty
+score is best is **not** stable across seeds, except that centroid is best for the supervised ViT on average.
 
 ## Linear-probe detail (seed 0, val, cross-fit)
 `novelty` split. Bold = score `run.py` picked for that backbone.
@@ -129,7 +149,10 @@ for bb in clip dinov2 supervised; do
 python run.py --backbone dinov2 --strategy lpft --split novelty --root data --out <dir>
 python wise_ft.py --backbone dinov2 --ft_strategy lpft --split novelty --root data --out <dir> --save_alphas 0.5
 # 3 x 4 matrix + WiSE curve from everything in <dir>
-python analyze_runs.py --out <dir> --root data
+python analyze_runs.py --out <dir> --root data --backbones scratch supervised dinov2 clip --seeds 0 1 2 3 4
+# no-transfer reference: small CNN from scratch
+python run.py --backbone scratch --split novelty --root data --out <dir>
+python run.py --backbone scratch --strategy ft --ft_epochs 40 --ft_lr_backbone 1e-3 --split novelty --root data --out <dir>
 ```
 On an Apple-silicon Mac, `--device mps --ft_epochs 5 --ft_batch_size 32` takes about 25 minutes per FT run.
 

@@ -32,7 +32,7 @@ from train import finetune, train_linear_probe
 
 def parse_args(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--backbone", required=True, help="clip | dinov2 | supervised")
+    ap.add_argument("--backbone", required=True, help="clip | dinov2 | supervised | scratch (CNN, no pretraining)")
     ap.add_argument("--strategy", default="lp", choices=["lp", "ft", "lpft"])
     ap.add_argument("--split", default="random", help="random | novelty | loso_bird | loso_dog | loso_reptile")
     ap.add_argument("--seed", type=int, default=0)
@@ -104,9 +104,11 @@ def run_finetune(a, cfg, run_name, feats, split, lp_heads):
     heads = Heads()
     if a.strategy == "lpft":
         heads.load_state_dict(lp_heads.state_dict())
-    else:                                     # FT: random heads, but same input standardization as LP
+    elif a.backbone != "scratch":             # FT: random heads, but same input standardization as LP
         heads.mu.copy_(lp_heads.mu)
         heads.sigma.copy_(lp_heads.sigma)
+    # scratch: keep mu = 0, sigma = 1. Statistics of a randomly initialized network's features stop describing the
+    # features as soon as training moves them (pretrained backbones barely move, so there the LP statistics stay valid).
     model = DualHeadModel(backbone, heads)
 
     df = data.load_train_table(a.root)

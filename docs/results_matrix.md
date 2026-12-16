@@ -4,6 +4,8 @@ All numbers are % on the validation split, recomputed with identical post-hoc se
 
 | Backbone | Strategy | Sub acc seen (argmax) | Sub seen (w/ rejection) | Sub unseen (novel) | AUROC sub | Proto 1-shot (novel) | Proto 5-shot (novel) | NCM seen | Prior-shift argmax | Prior-shift EM |
 |---|---|---|---|---|---|---|---|---|---|---|
+| scratch | LP | 68.33 | 34.63 | 85.11 | 0.6804 | 38.65 | 57.6 | 39.26 | 67.14 | 71.79 |
+| scratch | FT | 92.59 | 75.74 | 82.67 | 0.8705 | 86.05 | 96.24 | 92.41 | 92.62 | 95.02 |
 | supervised | LP | 96.67 | 82.78 | 84.56 | 0.9469 | 99.37 | 99.77 | 93.7 | 96.84 | 98.15 |
 | supervised | FT | 98.33 | 89.26 | 87.22 | 0.9603 | 99.66 | 99.92 | 97.22 | 98.29 | 98.76 |
 | supervised | LP-FT | 98.7 | 89.07 | 82.78 | 0.947 | 99.68 | 99.88 | 96.48 | 98.75 | 98.83 |

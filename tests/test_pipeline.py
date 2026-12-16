@@ -210,3 +210,12 @@ def test_em_prior_adaptation_recovers_prior():
     p_new = em_prior_adaptation(probs, torch.tensor([0.5, 0.5]))
     assert abs(float(p_new.mean(0)[1]) - 0.1) < 0.02
     assert (p_new.argmax(1) == y).float().mean() > (probs.argmax(1) == y).float().mean()
+
+
+def test_scratch_backbone_shape_and_determinism():
+    from model import load_backbone
+    a, spec = load_backbone("scratch")
+    b, _ = load_backbone("scratch")
+    x = torch.randn(2, 3, spec["size"], spec["size"])
+    assert a(x).shape == (2, 768)
+    assert all(torch.equal(p, q) for p, q in zip(a.parameters(), b.parameters()))
