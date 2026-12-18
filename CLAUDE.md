@@ -95,6 +95,8 @@ wise_ft.py          # WiSE-FT interpolation + per-alpha evaluation  — IMPLEMEN
 make_submission.py  # leaderboard CSV from a run's heads + posthoc params  — IMPLEMENTED
 analysis.py         # proposal metrics: novel-subclass prototype (nearest-centroid) acc, prior-shift eval + EM  — IMPLEMENTED
 analyze_runs.py     # 3x4 backbone x strategy matrix + WiSE curve from finished runs  — IMPLEMENTED
+distortion.py       # feature drift after FT (cosine, CKA) + centroid geometry vs subclass AUROC  — IMPLEMENTED
+knn_super.py imagenet_gate.py learned_gate.py clip_gate.py final_gate.py cluster_vote.py   # superclass gates (Charvi), see README
 tests/              # pytest unit tests (splits, calibration, rejection rules, interpolation, CSV format)
 colab_runner.ipynb  # setup + connection test + baseline cell
 ```
