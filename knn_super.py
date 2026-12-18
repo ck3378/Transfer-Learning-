@@ -91,7 +91,12 @@ def main():
     ap.add_argument("--out", default=".")
     ap.add_argument("--root", default="data")
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--super_rule", default="knn", choices=["knn", "gate"])
+    ap.add_argument("--strategy", default="lp", choices=["lp", "ft", "lpft"], help="which run's heads (subclass model)")
+    ap.add_argument("--knn_features", default=None, help="frozen features for the superclass kNN (default: --backbone)")
+    ap.add_argument("--super_rule", default="knn", choices=["knn", "gate", "mask"],
+                    help="mask = precomputed superclass rejection from final_gate.py (v7)")
+    ap.add_argument("--consensus_super", action="store_true",
+                    help="with --super_rule mask: BEiT+CLIP consensus overrides the head's superclass label")
     ap.add_argument("--k", type=int, default=10)
     ap.add_argument("--gate_tau", type=float, default=0.5, help="ImageNet gate: novel iff mass < this")
     ap.add_argument("--gate_models", nargs="+", default=["supervised"],
@@ -102,7 +107,7 @@ def main():
     ap.add_argument("--sub_score", default=None, help="subclass score; default = the one run.py picked")
     a = ap.parse_args()
 
-    run = f"{a.backbone}_lp_novelty_s{a.seed}"
+    run = f"{a.backbone}_{a.strategy}_novelty_s{a.seed}"
     ck = os.path.join(a.out, "checkpoints")
     sd = torch.load(os.path.join(ck, run + "_heads.pt"), weights_only=True)
     heads = Heads(sd["mu"].shape[0])          # feature dim from the checkpoint (768, or 1536 for concatenated features)
@@ -115,8 +120,15 @@ def main():
     base.params, base.w = st["params"], {"super": st["w_seen"]["super"], "sub": st["w_seen"]["sub"]}
     ctx = post["ctx"]
 
-    feats = torch.load(os.path.join(a.out, "features", f"{a.backbone}_train.pt"), weights_only=False)
-    test = torch.load(os.path.join(a.out, "features", f"{a.backbone}_test.pt"), weights_only=False)
+    # heads' features: the frozen backbone for LP, the fine-tuned backbone's re-extracted features for FT / LP-FT
+    fname = a.backbone if a.strategy == "lp" else run
+    feats = torch.load(os.path.join(a.out, "features", f"{fname}_train.pt"), weights_only=False)
+    test = torch.load(os.path.join(a.out, "features", f"{fname}_test.pt"), weights_only=False)
+    # the superclass kNN always uses FROZEN features (--knn_features), so changing the subclass model leaves the gate as is
+    kf = a.knn_features or a.backbone
+    kfeats = torch.load(os.path.join(a.out, "features", f"{kf}_train.pt"), weights_only=False)
+    ktest = torch.load(os.path.join(a.out, "features", f"{kf}_test.pt"), weights_only=False)
+    assert kfeats["names"] == feats["names"] and ktest["names"] == test["names"]
 
     is_val, ys, yb = split_masks(feats, data.get_split(a.root, "novelty", a.seed))
     z, ys_v, yb_v = feats["z"][is_val], ys[is_val], yb[is_val]
@@ -124,15 +136,19 @@ def main():
     # 1. superclass rejection masks for the novelty-split val rows and for test
     info = {"super_rule": a.super_rule}
     if a.super_rule == "knn":    # threshold from the LOSO splits only; bank = novelty-split training images
-        tau_knn, folds = fit_tau_knn(feats, a.root, a.seed, a.k)
+        tau_knn, folds = fit_tau_knn(kfeats, a.root, a.seed, a.k)
         print(f"tau_knn = {tau_knn:.4f} (k={a.k})")
         for f, r in folds.items():
             print(f"  {f:13s} tau {r['tau']:.4f}  rejected: seen {r['reject_seen']}%  new breed {r['reject_new_breed']}%  "
                   f"new animal {r['reject_new_animal']}%")
-        bank = feats["z"][~is_val]
-        rej_val = knn_score(z, bank, a.k) < tau_knn
-        rej_test = knn_score(test["z"], bank, a.k) < tau_knn
+        bank = kfeats["z"][~is_val]
+        rej_val = knn_score(kfeats["z"][is_val], bank, a.k) < tau_knn
+        rej_test = knn_score(ktest["z"], bank, a.k) < tau_knn
         info.update(tau_knn=tau_knn, loso_folds=folds)
+    elif a.super_rule == "mask":  # v7: final_gate.py (v4 gate corrected by CLIP; test-informed)
+        fg = torch.load(os.path.join(a.out, "features", "final_gate.pt"), weights_only=False)
+        rej_val, rej_test = fg["train"][is_val], fg["test"]
+        info.update(final_gate=True, train_false_reject=round(100 * fg["train"][is_val].float().mean().item(), 2))
     else:                        # ImageNet-1k head of the supervised ViT: novel iff mass on bird/dog/reptile < 0.5
         from imagenet_gate import gate_path, gate_scores
         m_tr = m_te = 0
@@ -146,13 +162,13 @@ def main():
         info.update(gate_models=a.gate_models, gate_tau=a.gate_tau,
                     train_false_reject=round(100 * (m_tr < a.gate_tau).float().mean().item(), 2))
         if a.tiebreak_knn:   # uncertain gate (mass in the band) -> DINOv2 kNN decides, threshold from the LOSO splits
-            tau_knn, folds = fit_tau_knn(feats, a.root, a.seed, a.k)
-            bank = feats["z"][~is_val]
+            tau_knn, folds = fit_tau_knn(kfeats, a.root, a.seed, a.k)
+            bank = kfeats["z"][~is_val]
             lo, hi = a.band
             b_val = (m_tr[is_val] > lo) & (m_tr[is_val] < hi)
             b_te = (m_te > lo) & (m_te < hi)
-            rej_val = torch.where(b_val, knn_score(z, bank, a.k) < tau_knn, rej_val)
-            rej_test = torch.where(b_te, knn_score(test["z"], bank, a.k) < tau_knn, rej_test)
+            rej_val = torch.where(b_val, knn_score(kfeats["z"][is_val], bank, a.k) < tau_knn, rej_val)
+            rej_test = torch.where(b_te, knn_score(ktest["z"], bank, a.k) < tau_knn, rej_test)
             info.update(tiebreak_knn=True, band=a.band, tau_knn=tau_knn, n_test_in_band=int(b_te.sum()))
             print(f"kNN tiebreaker: {int(b_te.sum())} test images in band {a.band}, tau_knn {tau_knn:.4f}")
         print(f"ImageNet gate: rejects {info['train_false_reject']}% of training images (all known superclasses)")
@@ -175,6 +191,15 @@ def main():
     with torch.no_grad():
         tsup_l, tsub_l = heads(test["z"])
     sp, bp = ph.predict(tsup_l, tsub_l, (test["z"] - heads.mu) / heads.sigma, ctx, rej_test)
+    if a.super_rule == "mask" and a.consensus_super:
+        # kept images where BEiT and CLIP agree on a different superclass than the head: trust the two experts,
+        # and call the subclass a new breed (the head's subclass belongs to the other superclass)
+        cons = fg["test_consensus_super"]
+        flip = (sp != NOVEL_SUPER) & (cons >= 0) & (cons != sp)
+        sp = torch.where(flip, cons, sp)
+        bp = torch.where(flip, torch.full_like(bp, NOVEL_SUB), bp)
+        info["consensus_overrides"] = int(flip.sum())
+        print(f"superclass label overridden by BEiT+CLIP consensus on {int(flip.sum())} test images")
     df = to_frame(test["names"], sp, bp)
     assert test["names"] == data.list_test_images(a.root), "test feature rows don't match test_images/ order"
     assert len(df) == EXPECTED_ROWS, len(df)
