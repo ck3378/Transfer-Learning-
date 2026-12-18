@@ -2,7 +2,7 @@
 
 Format (from the leaderboard site): columns image,superclass_index,subclass_index, one row per test image
 (11,180 images: 0.jpg ... 11179.jpg). Hard labels only; novel = superclass 3 / subclass 87.
-Max 5 graded submissions per team; always use the same team name. This script only WRITES the file.
+Max 10 graded submissions per team; always use the same team name. This script only WRITES the file.
 
     python make_submission.py --run dinov2_lp_novelty_s0 --out <dir> [--score energy] [--root data]
 

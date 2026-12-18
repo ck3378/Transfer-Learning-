@@ -143,7 +143,7 @@ def fig_gates():
     rept_kept = [66.0, 64.7, 85.3, 82.7]       # CIFAR-100 reptile images kept as known (%)
     fig, axs = plt.subplots(1, 3, figsize=(W, 2.0))
     for ax, v, t, yl, fmt in [(axs[0], false_rej, "(a) Training images wrongly\ncalled novel (%) $\\downarrow$", (0, 1.15), "{:.2f}"),
-                              (axs[1], cifar_flag, "(b) CIFAR-100 non-animal\nimages caught (%) $\\uparrow$", (95, 100.4), "{:.1f}"),
+                              (axs[1], cifar_flag, "(b) CIFAR-100 non-reptile\nimages caught (%) $\\uparrow$", (95, 100.4), "{:.1f}"),
                               (axs[2], rept_kept, "(c) CIFAR-100 reptiles kept\nas known (%) $\\uparrow$", (0, 100), "{:.1f}")]:
         bars(ax, gates, [v], [C1], width=0.62, fmt=fmt, ylim=yl)
         ax.set_title(t, fontsize=7.5)

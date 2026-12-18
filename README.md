@@ -1,7 +1,23 @@
 # COMS 4776 Final Project — Transfer Learning Under Hierarchical Distribution Shift
 
-Alex Gu (ag5174), Charvi Keswani (ck3378), Tanmay Agarwal (ta2830). 
-Full plan and conventions: [`CLAUDE.md`](CLAUDE.md).
+Alex Gu (ag5174), Charvi Keswani (ck3378), Tanmay Agarwal (ta2830). Team *Neural Prime*.
+The final report's LaTeX source is in [`report_final/`](report_final/) (earlier drafts: `report/`, `report_merged/`,
+`report_tanmay/`).
+
+## Report section → code
+| Report | Code |
+|---|---|
+| Sec. 4.2, backbone × strategy matrix | `run.py`, `wise_ft.py`, `analyze_runs.py` |
+| Sec. 4.3, feature drift and centroid gap | `distortion.py` |
+| v1–v11 (leaderboard versions) | `knn_super.py`, `imagenet_gate.py`, `learned_gate.py`, `clip_gate.py`, `final_gate.py`, `cluster_vote.py`, `self_train.py` |
+| v4b (heads retrained on all 87 subclasses) | `fusion_submission.py --heads all --sub_rule energy` |
+| v12b, synthetic shift set | `synth_data.py`, `synth_eval.py`, `synth_variants.py` |
+| v12, open-vocabulary cluster voting | `lb/` (see `lb/README.md`) |
+| App. A, subclass novelty scores and fusion (Table 9) | `subclass_novelty.py` |
+| Figures | `report/make_figures.py` |
+
+Large artifacts (cached features, checkpoints, per-run results, submission CSVs) are not in the repo; `run.py` and
+`extract_features.py` regenerate them from the course images (`train_images.zip`, `test_images.zip`).
 
 ## Layout
 ```
@@ -17,12 +33,13 @@ imagenet_gate.py     # probability mass of an ImageNet-1k classifier on bird/dog
 learned_gate.py      # logistic regression on gate + kNN signals, CIFAR-100 as outside images (outlier exposure)
 clip_gate.py final_gate.py   # CLIP ViT-L/14 zero-shot gate and the combined rule (test-informed, see docstrings)
 cluster_vote.py      # transductive: cluster train + test features, decide per cluster
+subclass_novelty.py  # subclass novelty scores (kNN, Mahalanobis, ImageNet share) + logistic-regression fusion
+fusion_submission.py # submission CSV: ImageNet superclass gate + subclass rule, heads refit on all 87 subclasses
 data.py model.py extract_features.py train.py evaluate.py   # pipeline pieces
 tests/         # fast unit tests, no GPU or weights needed:  python -m pytest tests -q
 splits/        # saved validation splits (committed — everyone uses the same ones)
-data/          # CSVs committed; image zips + extracted images are gitignored (get them from Drive)
-docs/          # handout, competition spec, proposal
-reference/     # original starter notebook (don't copy its bugs — see CLAUDE.md)
+data/          # CSVs + our synthetic set committed; course image zips + extracted images are gitignored
+docs/          # proposal, result tables and figures
 ```
 Gitignored, and kept on the shared Drive `NNDL_Project/` instead: `features/`, `checkpoints/`, `results/`, `submissions/`.
 

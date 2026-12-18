@@ -2,7 +2,7 @@
 
 Novelty scores, rejection thresholds, and temperature scaling get added here next.
 
-Leaderboard definitions (reference/simple_cnn_demo.ipynb, last cell):
+Leaderboard definitions (the course starter notebook, last cell):
   super seen   = images whose true superclass is known (INCLUDES novel subclasses of known superclasses)
   super unseen = images whose true superclass is novel
   sub seen     = known superclass AND known subclass
@@ -72,7 +72,7 @@ def evaluate_heads(heads, z, y_super, y_sub):
 #   energy    T * log sum_c exp(l_c / T)  (= -energy)      (Liu et al. 2020)
 #   centroid  max_c cos(z_std, mu_c)  with mu_c the mean standardized training feature of class c
 #
-# Two-level rule (CLAUDE.md): if s_super < tau_super -> super = novel AND sub = novel;
+# Two-level rule: if s_super < tau_super -> super = novel AND sub = novel;
 #                             else super = argmax, and if s_sub < tau_sub -> sub = novel.
 #
 # Probability for the novel class (used for cross-entropy):
