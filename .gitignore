@@ -28,3 +28,6 @@ __pycache__/
 
 # Secrets (never commit tokens)
 .env
+
+# Local AI-assistant notes (not part of the project)
+CLAUDE.md
