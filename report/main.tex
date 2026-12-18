@@ -1,0 +1,452 @@
+% COMS 4776 final project report -- Team "Neural Prime"
+% Compiles as-is with pdflatex (no extra packages). To switch to the official NeurIPS style on Overleaf:
+% open the NeurIPS template, copy its neurips_20XX.sty next to this file, replace the four "LAYOUT" lines below with
+% \usepackage[final]{neurips_20XX}, and delete \date{}.
+\documentclass[10pt]{article}
+\usepackage[letterpaper,textwidth=5.5in,textheight=9in,top=1in]{geometry} % LAYOUT (NeurIPS text block)
+\usepackage{times}                                                          % LAYOUT
+\renewcommand{\ttdefault}{cmtt}
+\usepackage[T1]{fontenc}                                                    % LAYOUT
+\setlength{\parskip}{4pt}\setlength{\parindent}{0pt}                        % LAYOUT
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+
+\newcommand{\novel}{\textsc{novel}}
+% simple algorithm box (no algorithm package needed)
+\newenvironment{algbox}[1]{\begin{center}\begin{minipage}{0.97\linewidth}\hrule\vspace{3pt}\textbf{#1}\vspace{2pt}\hrule\vspace{3pt}\small}{\vspace{2pt}\hrule\end{minipage}\end{center}}
+
+\title{Transfer Learning Across Pretraining Objectives and Adaptation Strategies\\ Under Hierarchical Distribution Shift}
+\author{Charvi Keswani (ck3378) \quad Alex Gu (ag5174) \quad Tanmay Agarwal (ta2830)\\[2pt]
+COMS 4776, Fall 2026 --- Team \emph{Neural Prime}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We study hierarchical classification of birds, dogs and reptiles (3 superclasses, 87 subclasses) when the test set
+contains \emph{novel subclasses} and an entire \emph{novel superclass}, both to be labeled \novel{}. Following our
+proposal, we cross three ViT-B backbones with different pretraining objectives (supervised, DINOv2, CLIP) with four
+adaptation strategies (LP, FT, LP-FT, WiSE-FT) under novelty-aware validation. Fine-tuning adds 1--2 points of seen
+accuracy and helps CLIP's novelty detection most (AUROC $0.85\to0.93$); the feature distortion that motivates LP-FT
+does not appear. The hardest part was the novel \emph{superclass}: validation-tuned thresholds rejected 42\% of the test
+set. Replacing them with a kNN rule, then an ImageNet-label gate, then transductive cluster voting over DINOv2+CLIP
+embeddings raised leaderboard superclass accuracy from 85.28\% to 99.17\% and subclass accuracy to 95.64\% (baseline
+80.42\% / 13.10\%). We also report what failed: a CLIP open-vocabulary gate, larger gates, a learned outlier-exposure
+gate and self-training.
+\end{abstract}
+
+%=====================================================================================================================
+\section{Introduction}
+Fine-grained classification under distribution shift couples two problems: separating similar categories (a Maltese
+from a Shih-Tzu) and recognising when an image belongs to \emph{no} training category. With a few thousand training
+images, the standard approach is to transfer a pretrained Vision Transformer, and how well that works depends on
+\emph{how the backbone was pretrained} (what detail its features keep) and \emph{how it is adapted} (whether those
+features survive training). Our proposal set out to measure this on a $3\times4$ matrix of backbones and adaptation
+strategies (Section~\ref{sec:matrix}). This report also covers everything we built on top of it to handle the novel
+classes in the real test set (Section~\ref{sec:leaderboard}): a diagnosis of why validation thresholds fail on the novel
+superclass, a test composition inferred from leaderboard scores, three superclass novelty rules that took us from
+85.28\% to 99.17\%, and our negative results, including a disclosure of one test-informed choice (Section~\ref{sec:clip}).
+
+%=====================================================================================================================
+\section{Related work}
+Yosinski et al.~\cite{yosinski2014} framed the freeze-vs-fine-tune trade-off; Dosovitskiy et al.~\cite{vit} introduced
+the ViT; Kornblith et al.~\cite{kornblith2019} showed that better ImageNet accuracy does not always give better frozen
+features. CLIP~\cite{clip} learns from 400M image--text pairs and is robust to natural shift, but captions describe
+coarse concepts; DINOv2~\cite{dinov2} uses self-distillation and keeps fine-grained structure without labels. Kumar et
+al.~\cite{lpft} showed that fine-tuning with a random head distorts features and proposed LP-FT; WiSE-FT~\cite{wiseft}
+interpolates pretrained and fine-tuned weights. For novelty, MSP~\cite{msp} is the baseline, energy~\cite{energy} and
+nearest-neighbour distances~\cite{knnood} are stronger, outlier exposure~\cite{oe} trains on auxiliary outliers, and
+temperature scaling~\cite{guo2017} calibrates. Pseudo-labeling~\cite{pseudolabel} and novel class discovery by
+clustering labeled and unlabeled data~\cite{ncd} motivate our transductive step.
+
+%=====================================================================================================================
+\section{Task, data and metrics}\label{sec:task}
+Training has 6,288 synthetic $64\times64$ images (bird 1,850, dog 2,084, reptile 2,354; 29 subclasses each). Seven
+``reptile'' subclasses are amphibians, which matters in Section~\ref{sec:gate}. The 11,180 test images include unseen
+subclasses and an unseen superclass, labeled superclass 3 / subclass 87. The leaderboard reports overall, seen and unseen
+accuracy at both levels and ranks by \textbf{superclass overall}; submissions are limited, so every comparison was made
+on local validation first.
+
+\textbf{Inferring the test composition.} Overall accuracy is $o=(1-w)\,a_{\text{seen}}+w\,a_{\text{unseen}}$ with $w$
+the unseen fraction, so any submission with $a_{\text{seen}}\neq a_{\text{unseen}}$ gives
+\begin{equation}
+  w = \frac{a_{\text{seen}} - o}{a_{\text{seen}} - a_{\text{unseen}}}.
+\end{equation}
+v2 gives $w=(79.79-85.28)/(79.79-99.21)=0.283$: $3{,}161\pm3$ novel-superclass test images (the others agree). A correct
+superclass rule must therefore call $\approx$28\% of the test set \novel{}; we used this as a check on every candidate.
+
+%=====================================================================================================================
+\section{Method}\label{sec:method}
+\textbf{Model.} A backbone $f_\theta$ maps an image to $z\in\mathbb{R}^{768}$, followed by linear heads
+$\hat y_{\text{sup}}=W_{\text{sup}}z+b_{\text{sup}}$ (3 classes) and $\hat y_{\text{sub}}=W_{\text{sub}}z+b_{\text{sub}}$ (87), trained with
+\begin{equation}
+  \mathcal{L} = \mathcal{L}_{\text{CE}}(\hat y_{\text{sup}}, y_{\text{sup}}) + \lambda\,\mathcal{L}_{\text{CE}}(\hat y_{\text{sub}}, y_{\text{sub}}),\qquad \lambda=1.
+\end{equation}
+There are no novel training images, so \novel{} is produced by \emph{rejection}, and subclass predictions must belong to
+the predicted superclass. Backbones: supervised ViT-B/16 (ImageNet-1k), DINOv2 ViT-B/14 and CLIP ViT-B/16, plus a
+from-scratch CNN as a no-transfer reference (all models used are listed in App.~Table~\ref{tab:backbones}).
+
+\textbf{Adaptation.} \emph{LP} trains only the heads on cached features (AdamW, lr $10^{-3}$, 100 epochs). \emph{FT}
+trains everything ($10^{-5}$ backbone, $10^{-3}$ heads, warm-up and cosine decay). \emph{LP-FT} (Algorithm~1) runs LP
+and then FT from the trained heads. \emph{WiSE-FT} interpolates without training:
+$\theta_\alpha=(1-\alpha)\,\theta_{\text{LP}}+\alpha\,\theta_{\text{FT}}$, $\alpha\in\{0,0.1,\dots,1\}$.
+
+\begin{algbox}{Algorithm 1: LP-FT (Kumar et al.~\cite{lpft}), as run here}
+1. Extract $z=f_{\theta_0}(x)$ for all training images with the frozen pretrained backbone.\\
+2. \emph{LP stage:} standardise $z$, train $(W_{\text{sup}},W_{\text{sub}})$ with $\mathcal{L}$ for 100 epochs.\\
+3. \emph{FT stage:} initialise heads from step 2; train $\theta$ and heads end to end with lr $10^{-5}$ / $10^{-3}$,
+   augmentation, linear warm-up then cosine decay (5 epochs, batch 32, Apple MPS).\\
+4. Refit temperature, novelty thresholds and $p_{\text{novel}}$ on validation.
+\end{algbox}
+
+\textbf{Novelty rejection.} Each head gets three known-ness scores: MSP $\max_c\mathrm{softmax}(\hat y/T)_c$~\cite{msp},
+energy $T\log\sum_c\exp(\hat y_c/T)$~\cite{energy}, and cosine similarity to the nearest class centroid, with $T$ fit by
+temperature scaling~\cite{guo2017}. The rule is two-level: a superclass score below $\tau_{\text{sup}}$ gives \novel{}
+at both levels; otherwise a subclass score below $\tau_{\text{sub}}$ gives subclass \novel{}.
+
+\textbf{Validation.} A random split has no novel images, so we built \emph{novelty} (12 whole subclasses held out,
+5 seeds) and \emph{LOSO} (one whole superclass held out as the ``novel superclass''). All thresholds are 2-fold
+cross-fit: fit on one half of validation, measured on the other.
+
+%=====================================================================================================================
+\section{Results I: the backbone $\times$ strategy matrix}\label{sec:matrix}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig2_matrix.pdf}
+\caption{Backbone $\times$ adaptation strategy on the novelty split (seed 0, validation). (a) seen-subclass accuracy
+after novelty rejection; (b) held-out subclasses correctly rejected; (c) AUROC separating held-out from seen
+subclasses; (d) 1-shot nearest-prototype accuracy among the 12 held-out subclasses. FT and LP-FT are 5 epochs on a
+laptop GPU; one image is 0.19 points, so gaps under $\sim$1 point are noise. Full table: App.~Table~\ref{tab:matrix}.}
+\label{fig:matrix}
+\end{figure}
+
+\textbf{Fine-tuning helps a little, and CLIP most.} Every backbone gains 1--2 points of seen accuracy from FT or LP-FT
+(App.~Table~\ref{tab:matrix}). Frozen CLIP has the worst novelty AUROC (0.846) and seen accuracy after rejection
+(73.5\%); FT lifts these to 0.930 and 92.2\% (Fig.~\ref{fig:matrix}), consistent with the proposal's hypothesis that
+caption supervision under-represents fine detail.
+
+\textbf{No feature distortion on this split.} Kumar et al.\ predict that FT damages OOD features and LP-FT protects
+them, but prototype accuracy on held-out subclasses does not drop after FT (Fig.~\ref{fig:matrix}d; CLIP rises
+94.2$\to$98.2\%), and plain FT is as good as LP-FT. The held-out subclasses come from the same generator and
+superclasses, a mild shift. WiSE-FT at $\alpha=0.5$ does not beat its endpoints (App.~Fig.~\ref{fig:wise}).
+
+\textbf{Scores, seeds, prior shift, scratch.} MSP collapses to chance on some LOSO folds (AUROC 0.42--0.51) because
+the two-class softmax saturates; energy and centroid do not (App.~Fig.~\ref{fig:scores}a). At the subclass level the best
+score changes with the seed, and held-out metrics vary by 3--7 points across seeds versus $\sim$1 for argmax accuracy
+(App.~Fig.~\ref{fig:scores}b), so only large gaps are trustworthy; we use energy for DINOv2. Dirichlet(0.5) prior shift
+costs under 1 point and EM prior adaptation recovers about $+0.9$. A from-scratch CNN reaches 92.6\% seen accuracy but
+trails every pretrained backbone on novelty AUROC (0.87) and 1-shot prototypes (86\%).
+
+%=====================================================================================================================
+\section{Results II: from validation to the leaderboard}\label{sec:leaderboard}
+\textbf{How we reached the final version.} Figure~\ref{fig:journey} follows the superclass errors from the baseline to
+v10 (App.~Fig.~\ref{fig:breakdown} splits them into seen and novel errors and adds subclass accuracy; App.~Table~\ref{tab:versions}
+lists every candidate, submitted or not). There were three phases. \emph{Thresholds (v1--v3):} rejection fixed novel
+subclasses at once (subclass 13\%$\to$89\%), but superclass thresholds rejected far too much (v2: 1,621 seen images
+wrong) or the wrong images (v3: 390 novel images missed). \emph{Label-space gate (v4):} reading the pretrained ImageNet
+head cut errors from 836 to 198, the largest step. \emph{Test-set structure (v8--v10):} cluster voting halved the
+remaining errors (198$\to$93) and lifted subclass accuracy from 90\% to 95.6\%. The only step back after v4 was the
+test-informed CLIP gate (v7). Figure~\ref{fig:pipeline} shows the final system.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig1_journey.pdf}
+\caption{How each submission changed the superclass error count (log scale; errors $=11{,}180\times(1-\text{accuracy})$).
+Numbers between points are the change (blue fewer, orange more). Top-5 on the leaderboard needed $\le$22 errors.}
+\label{fig:journey}
+\end{figure}
+
+\begin{table}[t]
+\centering\small
+\caption{Leaderboard results of our submissions (\%). n/r = not recorded (we kept only v8's overall score).}
+\label{tab:lbfull}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+ & \multicolumn{3}{c}{Superclass} & \multicolumn{3}{c}{Subclass} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Ver. & overall & seen & unseen & overall & seen & unseen \\
+\midrule
+Baseline (CLIP ViT-B/32) & 80.42 & 99.14 & 32.91 & 13.10 & 60.75 & 0.24 \\
+v1 & 89.13 & 87.22 & 93.99 & 89.47 & 73.50 & 93.79 \\
+v2 & 85.28 & 79.79 & 99.21 & 90.06 & 75.22 & 94.07 \\
+v3 & 92.52 & 94.44 & 87.66 & 89.99 & 75.73 & 93.84 \\
+v4 & 98.23 & 98.70 & 97.03 & 90.00 & 75.47 & 93.92 \\
+v7 & 98.09 & 98.78 & 96.36 & 90.15 & 77.11 & 93.67 \\
+v8 & 98.99 & n/r & n/r & n/r & n/r & n/r \\
+v10 & \textbf{99.17} & \textbf{99.55} & \textbf{98.20} & \textbf{95.64} & \textbf{89.31} & \textbf{97.34} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{v1--v3: thresholds and a kNN rule}
+v1 and v2 used the best LP models with the superclass threshold transferred from LOSO as a rejection rate. Subclass
+accuracy was already $\approx$90\% (baseline 13\%), but v2 called 4,756 test images (42.5\%) novel against $\approx$3,161,
+scoring 99.2\% on novel images and 79.8\% on seen ones. LOSO is too easy a proxy: a held-out bird is far from dogs and
+reptiles, while the test set also has new breeds near the training data that must \emph{not} be called a new
+superclass. v3 followed Sun et al.~\cite{knnood}: mean cosine similarity to the 10 nearest training images in DINOv2
+space, one threshold ($\tau=0.253$) fit across the LOSO folds, where it rejected 99.3--99.5\% of the held-out superclass
+and $\le$0.18\% of new breeds. It predicted 3,186 novel test images, close to 3,161, yet novel accuracy fell to 87.7\%:
+the \emph{count} was right but not the \emph{composition}, a lesson that recurred.
+
+\subsection{v4: an ImageNet-label gate}\label{sec:gate}
+All 87 subclass names are ImageNet-1k classes, and the superclasses occupy known index ranges (bird 7--24, 80--100,
+127--146; dog 151--268; reptile and amphibian 25--68). The supervised ViT-B classifier head, which the matrix discards,
+already encodes ``is this a bird, dog or reptile?'':
+\begin{equation}
+  m(x) = \sum_{c\,\in\,\mathcal{C}_{\text{bird}}\cup\,\mathcal{C}_{\text{dog}}\cup\,\mathcal{C}_{\text{reptile}}} p_{\text{IN}}(c\mid x),
+  \qquad \text{superclass}(x) = \novel{} \iff m(x) < 0.5 .
+\end{equation}
+Including the amphibian classes (25--32) was essential: without them 31\% of training reptiles were flagged. The gate
+rejects 0.95\% of training images and 98.2\% of CIFAR-100 non-animal images with no tuning, and raised the leaderboard to
+\textbf{98.23\%} (about 104 seen errors and 94 missed novel images). Larger gates (BEiT-v2-L, ConvNeXt-L, flip TTA) and
+a logistic-regression gate trained with outlier exposure~\cite{oe} on CIFAR-100 made fewer false rejections
+(App.~Fig.~\ref{fig:gates}) but called more test images novel (BEiT: 3,194) than the 3,161 implied, so we did not
+submit them (v5, v6).
+
+\subsection{v7: a CLIP open-vocabulary gate, and a disclosure}\label{sec:clip}
+ImageNet has no class for some animals, so we built a CLIP ViT-L/14 zero-shot classifier over 221 known and 782 other
+concepts to (i) rescue images v4 rejected but CLIP plus BEiT or kNN called known, and (ii) force \novel{} when the best
+match was a pterosaur. \textbf{Disclosure:} the pterosaur concepts were added after reading another team's public
+leaderboard description, so this choice was test-informed. It also \emph{hurt}: novel accuracy fell 97.03$\to$96.36\%
+because CLIP matched frilled lizards (a known subclass) to pterosaurs. v7 did confirm that DINOv2 LP-FT heads improve
+the subclass (seen 75.47$\to$77.11\%), as the matrix predicted.
+
+\subsection{v8--v10: transductive cluster voting}\label{sec:cluster}
+Per-image rules make independent mistakes on images that look alike, but test images of one novel animal form a tight
+group in a good embedding, and test images of a known breed sit with their training images. We therefore cluster
+training and test images \emph{together} and decide per cluster (Algorithm~2), as in novel class discovery~\cite{ncd}.
+
+\begin{algbox}{Algorithm 2: cluster voting (cluster\_vote.py)}
+\textbf{Input:} training features with labels, test features, per-image v4 gate votes, LP-FT head predictions.\\
+1. Embed: $e(x) = \big[\,\hat z_{\text{DINOv2}}(x)\,;\,\hat z_{\text{CLIP-L}}(x)\,\big]/\sqrt2$ ($\hat{\cdot}$ = unit norm); run $k$-means on training $\cup$ test.\\
+2. For each cluster $C$: if it has $\ge2$ training images making up $\ge15\%$ of it, it is \emph{known}: majority
+   training superclass, and majority training subclass if it holds $\ge60\%$ (else the per-image head prediction).\\
+3. Otherwise, if most members fail the v4 gate, label all \novel{}/\novel{}; else it is a \emph{new breed}:
+   superclass from the heads, subclass \novel{}.\\
+4. \emph{Consensus (v9):} repeat for $k\in\{1000,1400,1800\}\times$ 3 seeds; per-image majority superclass, then the
+   majority subclass among runs that agree with it.\\
+5. \emph{Referee (v10):} where BEiT-v2-L and CLIP-L agree on a different known superclass, use their label (23 images).
+\end{algbox}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, node distance=3mm and 5mm,
+  box/.style={draw=black!55, rounded corners=2pt, align=center, inner sep=2.5pt, text width=#1},
+  box/.default=2.3cm, arr/.style={-{Stealth[length=4pt]}, black!65}]
+\node[box] (gate) {ViT-B/16 ImageNet head: mass on bird/dog/reptile};
+\node[box, above=of gate] (emb) {DINOv2 ViT-B/14 + CLIP ViT-L/14 embeddings};
+\node[box, below=of gate] (heads) {DINOv2 LP-FT heads: superclass, subclass, energy};
+\node[box=1.5cm, left=of gate] (img) {test + training images};
+\node[box, right=of emb] (km) {$k$-means, $k\in\{1000,1400,1800\}$ $\times$ 3 seeds};
+\node[box=2.7cm, right=of gate, xshift=8mm] (vote) {per cluster: known (training images $\ge$15\%) $\to$ their label; else gate vote $\to$ \novel{} or new breed};
+\node[box=1.7cm, right=of vote] (cons) {majority over 9 runs};
+\node[box=1.7cm, below=of cons] (ref) {BEiT + CLIP referee $\to$ CSV};
+\draw[arr] (img) -- (emb.west); \draw[arr] (img) -- (gate); \draw[arr] (img) -- (heads.west);
+\draw[arr] (emb) -- (km); \draw[arr] (km) -- (vote); \draw[arr] (gate) -- (vote); \draw[arr] (heads.east) -- (vote);
+\draw[arr] (vote) -- (cons); \draw[arr] (cons) -- (ref);
+\end{tikzpicture}
+\caption{The final system (v10): 99.17\% superclass and 95.64\% subclass accuracy on the leaderboard.}
+\label{fig:pipeline}
+\end{figure}
+
+On validation (held-out subclasses as the unlabeled data), clustering raised new-breed detection from 82.6\% to 87.8\%
+and seen-breed accuracy from 89.4\% to 95.4\%, and consensus raised them to 90.3\% and 97.6\%
+(App.~Fig.~\ref{fig:transductive}). Validation has no novel superclass, so that effect could only be measured on the
+leaderboard: v8 (one clustering) reached 98.99\% and v10 \textbf{99.17\%} superclass, inside the 99.1--99.3\% we had
+predicted locally, with \textbf{95.64\%} subclass. The subclass gain over v7 ($+5.5$) comes from labeling a whole
+cluster of one breed consistently (seen 77.1$\to$89.3\%, new breeds 93.7$\to$97.3\%). Of the $\approx$93 remaining
+superclass errors, about 36 are seen images and 57 are missed novel images.
+
+\textbf{Self-training (v11, not submitted).} We used test images on which all 9 clusterings agree as
+pseudo-labels~\cite{pseudolabel}, trained 4-superclass and 88-subclass softmax classifiers on them plus the training
+set, and re-predicted the rest. New-breed detection fell on both validation seeds (90.3$\to$83.2, 98.3$\to$94.8;
+App.~Fig.~\ref{fig:transductive}): the confident ``new breed'' pseudo-labels are the easy ones, so the classifier pulls
+borderline new breeds toward known breeds. It changed 52 test superclass labels we could not check, so we kept v10.
+
+%=====================================================================================================================
+\section{Discussion}
+\textbf{What transferred.} For the proposal's question, pretraining mattered more than adaptation: frozen DINOv2 and
+supervised features are already strong (seen accuracy 97--98\%, 1-shot prototypes above 99\%), CLIP needs fine-tuning,
+and LP-FT's edge over FT did not appear under this mild shift. For the leaderboard, the most useful thing to transfer
+was the \emph{pretrained label space}: the ImageNet head that our matrix threw away was our best superclass novelty
+detector.
+
+\textbf{Strengths.} Thresholds are cross-fit, every number has a stated split, LP results have 5-seed variance, and
+each submission after v3 was chosen from local checks plus the composition constraint of Section~\ref{sec:task}.
+
+\textbf{Limitations.} (i) FT, LP-FT and WiSE-FT are single-seed and 5 epochs, so sub-point gaps are noise. (ii) No
+local split has a novel superclass close to the known ones, so superclass changes after v4 could only be judged on the
+leaderboard, and matching the novel count did not predict gains (v3, v7). (iii) The ImageNet gate relies on this
+dataset's classes being ImageNet classes. (iv) Cluster voting is transductive: it uses unlabeled test images, never
+their labels. (v) v7's pterosaur concepts were test-informed (Section~\ref{sec:clip}).
+
+%=====================================================================================================================
+\section*{Contributions and code}
+\textbf{Alex Gu:} repository scaffold and module interfaces, backbone registry, cached-feature LP baseline, metrics,
+Colab runner.
+\textbf{Tanmay Agarwal:} novelty-aware splits, novelty scores, temperature scaling and two-level rejection, FT / LP-FT /
+WiSE-FT, the $3\times4$ matrix, prototype and prior-shift analyses, scratch CNN, 5-seed error bars.
+\textbf{Charvi Keswani:} leaderboard submissions and analysis, test-composition inference, kNN rule, ImageNet-label and
+learned gates, CLIP-L gate, cluster voting and consensus, self-training, figures.
+{\sloppy Code: \texttt{run.py} reproduces Section~\ref{sec:matrix}; \texttt{knn\_super.py}, \texttt{imagenet\_gate.py},
+\texttt{learned\_gate.py}, \texttt{clip\_gate.py}, \texttt{final\_gate.py}, \texttt{cluster\_vote.py} and
+\texttt{self\_train.py} reproduce Section~\ref{sec:leaderboard}; \texttt{report/make\_figures.py} draws the figures.\par}
+
+%=====================================================================================================================
+\small
+\begin{thebibliography}{99}\setlength\itemsep{1pt}
+\bibitem{vit} A.~Dosovitskiy et al. An image is worth 16x16 words: Transformers for image recognition at scale. \emph{ICLR}, 2021.
+\bibitem{energy} W.~Liu, X.~Wang, J.~Owens, Y.~Li. Energy-based out-of-distribution detection. \emph{NeurIPS}, 2020.
+\bibitem{guo2017} C.~Guo, G.~Pleiss, Y.~Sun, K.~Q.~Weinberger. On calibration of modern neural networks. \emph{ICML}, 2017.
+\bibitem{ncd} K.~Han, A.~Vedaldi, A.~Zisserman. Learning to discover novel visual categories via deep transfer clustering. \emph{ICCV}, 2019.
+\bibitem{msp} D.~Hendrycks, K.~Gimpel. A baseline for detecting misclassified and out-of-distribution examples in neural networks. \emph{ICLR}, 2017.
+\bibitem{oe} D.~Hendrycks, M.~Mazeika, T.~Dietterich. Deep anomaly detection with outlier exposure. \emph{ICLR}, 2019.
+\bibitem{kornblith2019} S.~Kornblith, J.~Shlens, Q.~V.~Le. Do better ImageNet models transfer better? \emph{CVPR}, 2019.
+\bibitem{lpft} A.~Kumar, A.~Raghunathan, R.~Jones, T.~Ma, P.~Liang. Fine-tuning can distort pretrained features and underperform out-of-distribution. \emph{ICLR}, 2022.
+\bibitem{pseudolabel} D.-H.~Lee. Pseudo-label: The simple and efficient semi-supervised learning method for deep neural networks. \emph{ICML Workshop on Challenges in Representation Learning}, 2013.
+\bibitem{dinov2} M.~Oquab et al. DINOv2: Learning robust visual features without supervision. \emph{TMLR}, 2024.
+\bibitem{clip} A.~Radford et al. Learning transferable visual models from natural language supervision. \emph{ICML}, 2021.
+\bibitem{knnood} Y.~Sun, Y.~Ming, X.~Zhu, Y.~Li. Out-of-distribution detection with deep nearest neighbors. \emph{ICML}, 2022.
+\bibitem{wiseft} M.~Wortsman et al. Robust fine-tuning of zero-shot models. \emph{CVPR}, 2022.
+\bibitem{yosinski2014} J.~Yosinski, J.~Clune, Y.~Bengio, H.~Lipson. How transferable are features in deep neural networks? \emph{NeurIPS}, 2014.
+\end{thebibliography}
+
+\clearpage
+\appendix
+\section{Additional results for the backbone $\times$ strategy matrix}\label{app:matrix}
+Full numbers behind Fig.~\ref{fig:matrix}, the novelty-score comparison and the WiSE-FT curve (Section~\ref{sec:matrix}).
+
+\begin{table}[h!]
+\centering\small
+\caption{Backbones. The first three are the proposal's matrix; the scratch CNN is a no-transfer reference.}
+\label{tab:backbones}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}llll@{}}
+\toprule
+Backbone & Pretraining objective & Data & Role \\
+\midrule
+Supervised ViT-B/16 & cross-entropy on labels & ImageNet-1k & matrix \\
+DINOv2 ViT-B/14 & self-distillation, no labels & LVD-142M & matrix; final subclass model \\
+CLIP ViT-B/16 & image--text contrastive & 400M pairs & matrix \\
+Small CNN & none (from scratch) & -- & reference \\
+\midrule
+ViT-B/16, BEiT-v2-L, ConvNeXt-L & ImageNet-1k classifiers & ImageNet & superclass gates (Sec.~\ref{sec:gate}) \\
+CLIP ViT-L/14 & image--text contrastive & 400M pairs & embeddings for clustering, CLIP gate \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{table}[h!]
+\centering\small
+\caption{Novelty split, seed 0, validation (\%; AUROC 0--1). \emph{argmax} never predicts \novel{};
+\emph{w/ rej.} and \emph{novel} use the cross-fit threshold. Prior-shift = seen accuracy under Dirichlet(0.5)
+resampled class priors, before / after EM prior adaptation.}
+\label{tab:matrix}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}llccccccc@{}}
+\toprule
+Backbone & Strategy & Seen (argmax) & Seen (w/ rej.) & Novel & AUROC & Proto 1-shot & NCM seen & Prior shift / EM \\
+\midrule
+Scratch CNN & FT & 92.59 & 75.74 & 82.67 & 0.871 & 86.05 & 92.41 & 92.62 / 95.02 \\
+\midrule
+\multirow{3}{*}{Supervised} & LP & 96.67 & 82.78 & 84.56 & 0.947 & 99.37 & 93.70 & 96.84 / 98.15 \\
+ & FT & 98.33 & 89.26 & \textbf{87.22} & \textbf{0.960} & 99.66 & 97.22 & 98.29 / 98.76 \\
+ & LP-FT & 98.70 & 89.07 & 82.78 & 0.947 & 99.68 & 96.48 & 98.75 / 98.83 \\
+\midrule
+\multirow{3}{*}{DINOv2} & LP & 97.78 & 89.07 & 81.67 & 0.908 & 99.52 & 95.74 & 97.76 / 98.37 \\
+ & FT & \textbf{99.07} & 90.93 & 84.33 & 0.929 & 99.54 & \textbf{98.70} & 98.85 / 99.00 \\
+ & LP-FT & 98.70 & 88.33 & 84.11 & 0.917 & \textbf{99.76} & 98.33 & 98.84 / 99.01 \\
+\midrule
+\multirow{3}{*}{CLIP} & LP & 97.41 & 73.52 & 82.56 & 0.846 & 94.19 & 92.22 & 97.12 / 97.80 \\
+ & FT & 98.70 & \textbf{92.22} & 84.33 & 0.930 & 98.23 & 97.96 & 98.19 / 98.70 \\
+ & LP-FT & 98.89 & 84.63 & 84.56 & 0.904 & 98.36 & 97.22 & 98.77 / 98.92 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[h!]
+\centering
+\includegraphics[width=\linewidth]{figures/fig3_scores.pdf}
+\caption{Novelty scores under LP. (a) Novel \emph{superclass} AUROC on the three LOSO folds: MSP collapses to
+chance on some folds because with only two trained superclasses the softmax saturates; energy and centroid do not.
+(b) Novel \emph{subclass} AUROC, mean $\pm$ s.d.\ over 5 novelty-split seeds; the best score changes with the seed.}
+\label{fig:scores}
+\end{figure}
+
+\begin{figure}[h!]
+\centering
+\includegraphics[width=0.72\linewidth]{figures/wise_curve.png}
+\caption{WiSE-FT: accuracy as the weights move from the LP solution ($\alpha=0$) to the fine-tuned one ($\alpha=1$).}
+\label{fig:wise}
+\end{figure}
+
+\clearpage
+\section{Additional results for the leaderboard approaches}\label{app:leaderboard}
+The error breakdown by version, every candidate version, the superclass-gate comparison and the validation of cluster voting and self-training (Section~\ref{sec:leaderboard}).
+
+\begin{figure}[h!]
+\centering
+\includegraphics[width=\linewidth]{figures/fig1b_breakdown.pdf}
+\caption{(a) Superclass errors split into seen images labeled wrongly (blue) and novel-superclass images missed
+(orange), from the leaderboard's seen/unseen accuracies and the inferred 8,019 / 3,161 split. v2 over-rejects, v3
+under-rejects, v4 onward is balanced. (b) Subclass accuracy: rejection lifts novel subclasses from v1 on; seen
+subclasses only move with LP-FT (v7) and cluster voting (v10). v8's breakdown was not recorded.}
+\label{fig:breakdown}
+\end{figure}
+
+\begin{table}[h!]
+\centering\small
+\caption{Every candidate we built. \emph{Novel sup.}\ = test images predicted as novel superclass (target
+$\approx$3,161); \emph{$\Delta$v4} = superclass predictions that differ from v4. Leaderboard columns are
+super / sub overall (\%); ``--'' = not submitted; n/r = not recorded.}
+\label{tab:versions}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lp{6.2cm}rrcc@{}}
+\toprule
+Ver. & What changed & Novel sup. & $\Delta$v4 & Super & Sub \\
+\midrule
+v1 & Supervised ViT LP, centroid score, LOSO-transferred thresholds & 3,986 & 1,215 & 89.13 & 89.47 \\
+v2 & DINOv2 LP, energy score, LOSO-transferred thresholds & 4,756 & 1,741 & 85.28 & 90.06 \\
+v3 & v2 + kNN superclass rule & 3,186 & 909 & 92.52 & 89.99 \\
+v4 & v2 + ImageNet-label gate (supervised ViT-B) & 3,143 & 0 & 98.23 & 90.00 \\
+v5 & v4 gate $\to$ BEiT-v2-L + kNN tie-break & 3,194 & 191 & -- & -- \\
+v6 & v5 + DINOv2 LP-FT heads & 3,194 & 218 & -- & -- \\
+v7 & v4 + CLIP-L rescue + pterosaur override + LP-FT & 3,142 & 196 & 98.09 & 90.15 \\
+v8 & cluster voting, one clustering ($k$=1400) + LP-FT & 3,114 & 182 & 98.99 & n/r \\
+v9 & consensus of 9 clusterings & 3,112 & 168 & -- & -- \\
+v10 & v9 + BEiT/CLIP superclass referee & 3,112 & 165 & \textbf{99.17} & \textbf{95.64} \\
+v11 & v10 + self-training & 3,103 & 192 & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h!]
+\centering
+\includegraphics[width=\linewidth]{figures/fig4_gates.pdf}
+\caption{ImageNet-label gates. (a) Training images wrongly called novel; (b) CIFAR-100 images that are not
+reptiles caught as novel; (c) CIFAR-100 reptile classes (crocodile, dinosaur, lizard, snake, turtle) correctly kept.
+3,000 CIFAR images (30 per class). The learned gate is cross-validated by whole CIFAR class.}
+\label{fig:gates}
+\end{figure}
+
+\begin{figure}[h!]
+\centering
+\includegraphics[width=\linewidth]{figures/fig5_transductive.pdf}
+\caption{Transductive steps on validation (held-out subclasses play the role of new breeds). Blue: seen-breed
+images given the correct subclass. Orange: new-breed images called \novel{}. Clustering and consensus help both;
+self-training on unanimous pseudo-labels hurts new-breed detection on both seeds. Seed~1 numbers are optimistic
+because the per-image heads were trained on the seed-0 split.}
+\label{fig:transductive}
+\end{figure}
+
+\clearpage
+
+\end{document}
