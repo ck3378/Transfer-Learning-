@@ -47,7 +47,7 @@ fine-tuning, the opposite of the ordering Kumar et al.\ report under distributio
 fine-tuning moves the features two to three times further than LP-FT, but it moves held-out subclasses almost as
 far as training images, so the mismatch behind their out-of-distribution drop does not appear. We also find that
 how well a model detects novel subclasses is explained by one geometric quantity, the gap between seen and held-out
-images in similarity to the nearest trained class centroid (rank correlation 0.96 with AUROC over 21 models).
+images in similarity to the nearest trained class centroid (rank correlation 0.98 with AUROC over 27 models).
 \end{abstract}
 
 % ------------------------------------------------------------------------------------------------------------------
@@ -245,7 +245,8 @@ Prior shift is the mildest of the three shifts: argmax loses little and EM adapt
 \textbf{Noise.} A different seed holds out different subclasses. Over five seeds of LP (Table~\ref{tab:seeds},
 appendix) argmax accuracy has a standard deviation of about one point, but rejection metrics move by 3 to 7 points.
 Differences in Table~\ref{tab:matrix} smaller than that should not be read as real. What survives is that CLIP LP
-is the weakest at rejection in every seed.
+is the weakest at rejection in every seed, and that FT has a higher AUROC than LP-FT for every backbone in both
+seeds we fine-tuned (Table~\ref{tab:twoseed}).
 
 % ------------------------------------------------------------------------------------------------------------------
 \section{Why did it turn out this way?}\label{sec:why}
@@ -261,9 +262,9 @@ we can compare the feature of the same image before and after:
 \begin{equation}
 \mathrm{drift}(x)=1-\cos\!\big(f_{\theta_0}(x),\,f_{\theta_{\mathrm{FT}}}(x)\big).
 \end{equation}
-Figure~\ref{fig:distortion}(a) confirms part (a): FT moves the features 2.0 to 2.8 times further than LP-FT for all
-three backbones (0.28 to 0.39 against 0.12 to 0.15 on training images). Part (b) is where our setting differs.
-Drift on held-out subclasses is only 2 to 16\% smaller than on training images: a held-out dog breed moves almost
+Figure~\ref{fig:distortion}(a) confirms part (a): FT moves the features 2.1 to 2.8 times further than LP-FT for all
+three backbones (0.28 to 0.37 against 0.13 to 0.15 on training images, mean of two seeds). Part (b) is where our setting differs.
+Drift on held-out subclasses is only 1 to 16\% smaller than on training images in both seeds: a held-out dog breed moves almost
 as far as a trained one. In \citeauthor{kumar2022}'s setting out-of-distribution images lie in directions the
 training data does not span, so they are left behind. Our held-out subclasses come from the same generator and the
 same superclasses, so they share the directions that fine-tuning changes. The features are distorted, but seen and
@@ -275,7 +276,7 @@ nothing to fix, and why WiSE-FT finds no robust interior point.
   \includegraphics[width=\linewidth]{distortion.pdf}
   \caption{(a) Fine-tuning from random heads moves the features much further than LP-FT, and almost equally for
   training and held-out images. (b) CLIP under LP (green circles) has the smallest margin between trained classes.
-  (c) The seen/held-out gap predicts subclass AUROC across backbones, strategies and seeds (Spearman 0.96).}
+  (c) The seen/held-out gap predicts subclass AUROC across backbones, strategies and seeds (Spearman 0.98).}
   \label{fig:distortion}
 \end{figure}
 
@@ -287,13 +288,13 @@ $s_{\mathrm{cent}}$ from Eq.~\eqref{eq:scores} we define
 {\text{pooled std of } s_{\mathrm{cent}}} ,
 \end{equation}
 and the \emph{seen margin}, the cosine of a seen image to its own class centroid minus its cosine to the best other
-centroid. We computed both for 21 models: three backbones under LP for five seeds, plus the six fine-tuned models
-(Figure~\ref{fig:distortion}b,c). First, $\mathrm{gap}_{sd}$ has a rank correlation of 0.96 with the best-score
+centroid. We computed both for 27 models: three backbones under LP for five seeds, plus FT and LP-FT for two seeds
+(Figure~\ref{fig:distortion}b,c). First, $\mathrm{gap}_{sd}$ has a rank correlation of 0.98 with the best-score
 subclass AUROC. The best score is often energy, which is computed from logits, so this is not a tautology: whichever
 score is used can only be as good as the separation that exists in feature space. Second, CLIP's weakness under LP
 has a specific cause. Its seen margin is 0.14, against 0.26 to 0.28 for the other two: the trained classes sit close
 together, so a held-out breed lands near some trained centroid. This agrees with the hypothesis that caption
-supervision separates breeds less sharply. Fine-tuning raises CLIP's margin to 0.37, which is why CLIP gains the
+supervision separates breeds less sharply. Fine-tuning raises CLIP's margin to 0.36, which is why CLIP gains the
 most from FT. Third, the seed-to-seed noise is noise in \emph{which} subclasses are held out: the nearest-centroid
 similarity of seen images changes by about 0.01 between seeds, while for held-out images it ranges from 0.44 to 0.57
 (DINOv2). Some held-out sets are simply close relatives of trained classes.
@@ -304,7 +305,9 @@ energy score, 42.5\% of test images were rejected at the superclass level agains
 implies. We therefore tried superclass rules that do not use our heads, such as the similarity to the $k$-th nearest
 training feature \citep{sun2022} and the probability mass an ImageNet-1k classifier puts on its bird, dog and
 reptile classes. At the subclass level, fusing six transfer-only scores raises DINOv2's AUROC from 0.910 to 0.936
-over five seeds. Details are in Appendix~\ref{app:gates}.
+over five seeds. The rule that worked best reads a \emph{pretrained label space} instead of our features: zero-shot
+CLIP scores over ImageNet's animal class names, averaged within clusters of training and test images, reached
+99.86\% superclass accuracy on the leaderboard with no training. Details are in Appendix~\ref{app:gates}.
 
 % ------------------------------------------------------------------------------------------------------------------
 \section{Limitations and extensions}\label{sec:limits}
@@ -313,14 +316,15 @@ superclasses as the training classes. We expect the conclusion that fine-tuning 
 differ in style as well as in class, because then \citeauthor{kumar2022}'s mismatch should reappear. Evaluating on
 real photographs of the same breeds would test this.
 \textbf{The validation sets are small.} With 540 seen images and 12 held-out subclasses, rejection metrics have a
-standard deviation of 3 to 7 points, and the fine-tuning rows use one seed, 5 epochs and untuned hyperparameters.
+standard deviation of 3 to 7 points, and the fine-tuning rows use 5 epochs and untuned hyperparameters, with two seeds for FT and LP-FT (Table~\ref{tab:twoseed}) and one for WiSE-FT.
 Orderings between FT, LP-FT and WiSE-FT within a backbone are not established; the drift differences are far larger
 than this noise, the accuracy differences are not.
 \textbf{Label vocabulary overlap.} All 87 subclass names are ImageNet-1k classes, so the supervised backbone saw
 labelled examples of the ``novel'' breeds in pretraining, which may explain part of its good LP rejection.
 \textbf{Extensions.} Rejection here is post hoc. Section~\ref{sec:why} suggests training for the gap directly, by
-holding out subclasses during fine-tuning and adding a margin loss on $s_{\mathrm{cent}}$, and using the generation
-prompts as CLIP text prototypes for a zero-shot head.
+holding out subclasses during fine-tuning and adding a margin loss on $s_{\mathrm{cent}}$. Appendix~\ref{app:gates}
+shows that text prototypes built from the class names already solve the superclass level; combining them with
+fine-tuned heads for seen subclasses, where that method is weakest (88\%), is the obvious next step.
 
 \section{Conclusion}\label{sec:concl}
 We asked which pretraining objective and adaptation strategy give features that are accurate on seen subclasses and
@@ -329,7 +333,7 @@ literature suggests, and the pretraining objective matters mostly when the backb
 was as good as LP-FT and WiSE-FT, because when the shift is new classes from the same image distribution,
 fine-tuning moves seen and unseen features together. CLIP was the weakest frozen backbone at detecting novel
 subclasses because its trained classes are packed closely, and fine-tuning removed most of that difference. Across
-21 models, detection quality followed a single measurable gap in feature space. With about four test images in
+27 models, detection quality followed a single measurable gap in feature space. With about four test images in
 five belonging to unseen classes, the rejection rule and the split used to tune it matter more than the classifier.
 
 \section*{Contributions of each team member}
@@ -339,7 +343,8 @@ baseline, metrics, Colab runner; comparison of subclass novelty scores (kNN, Mah
 ImageNet-label, learned and CLIP gates, cluster voting and consensus, self-training, figures.
 \textbf{Tanmay Agarwal}: novelty-aware validation splits; novelty scores, temperature scaling, two-level rejection
 and cross-fitted evaluation; FT, LP-FT and WiSE-FT and the $3\times4$ matrix; prototype and prior-shift metrics;
-from-scratch reference and seed study; feature-drift and centroid-gap analysis.
+from-scratch reference and seed study; feature-drift and centroid-gap analysis; open-vocabulary cluster voting
+(v12).
 
 \phantomsection\label{sec:refs}
 \bibliographystyle{plainnat}
@@ -367,6 +372,8 @@ ImageNet gate & ImageNet-1k classifier's mass on bird, dog, reptile classes $<0.
 Learned gate & logistic regression on three gate masses and the kNN similarity & CIFAR-100 as outside images \\
 CLIP gate & CLIP ViT-L/14 zero-shot over ImageNet class names plus pterosaur prompts & \textbf{test-informed} \\
 Cluster voting & $k$-means over training and test features, one decision per cluster & unlabelled test images \\
+Open-vocabulary cluster voting & as above, with each cluster voted by zero-shot CLIP scores over the 398 animal
+class names of ImageNet-1k & unlabelled test images, class names, \textbf{count-informed} \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -375,6 +382,21 @@ The CLIP gate adds prompts for a concept that we learned from a public descripti
 is not comparable with the others and is marked as test-informed. Cluster voting is transductive: it uses the
 unlabelled test images, which works because each class was generated from one prompt and its images are close to
 each other in feature space.
+
+\paragraph{Open-vocabulary cluster voting (v12).}
+Every training description reads ``nature photograph of a \textit{superclass}, specifically a \textit{ImageNet
+class}'', and all 87 subclasses are ImageNet-1k classes. The last rule scores each image zero-shot against prompts
+for the 398 animal classes of ImageNet-1k with CLIP ViT-H/14 (DFN-5B) \citep{fang2024} and SigLIP2 SO400M
+\citep{tschannen2025}. The probability on animals that are not birds, dogs, reptiles or amphibians is a vote for the
+novel superclass, next to the ImageNet gate; the known superclass is voted by the same masses and by the 10 nearest
+training images in three feature spaces. Votes are averaged per $k$-means cluster of training and test images and
+combined over nine clusterings; the subclass is the dominant training subclass of a cluster that contains enough
+training images, otherwise \novel{}. Nothing is trained. With training images treated as unlabelled the zero-shot
+vote alone is 99.94\% accurate at the superclass level, and the full procedure gives 99.96\% on three
+\texttt{novelty} splits. We restricted the vocabulary to animal classes after object classes attracted several
+hundred test images and the predicted novel count rose far above the 28\% implied by the leaderboard, so this rule
+is marked count-informed. It is transductive and uses much larger backbones than the matrix, so it is not comparable
+with the main results either.
 
 \begin{table}[h]
 \centering
@@ -394,7 +416,8 @@ v3: v2 + kNN superclass rule & 92.52 & 94.44 & 87.66 & 89.99 & 75.73 & 93.84 \\
 v4: v2 + ImageNet gate & 98.23 & 98.70 & 97.03 & 90.00 & 75.47 & 93.92 \\
 v7: v4 + CLIP gate (test-informed), LP-FT & 98.09 & 98.78 & 96.36 & 90.15 & 77.11 & 93.67 \\
 v8: cluster voting, one clustering & 98.99 & n/r & n/r & n/r & n/r & n/r \\
-v10: consensus of 9 clusterings + referee & \textbf{99.17} & \textbf{99.55} & \textbf{98.20} & \textbf{95.64} & \textbf{89.31} & \textbf{97.34} \\
+v10: consensus of 9 clusterings + referee & 99.17 & 99.55 & 98.20 & 95.64 & \textbf{89.31} & 97.34 \\
+v12: open-vocabulary cluster voting & \textbf{99.86} & \textbf{99.81} & \textbf{99.97} & \textbf{95.75} & 88.01 & \textbf{97.84} \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -440,7 +463,7 @@ Fusion of the six above & \textbf{0.941 $\pm$ 0.032} & \textbf{0.936 $\pm$ 0.025
 
 \begin{table}[h]
 \centering
-\caption{Mean feature drift after fine-tuning (seed 0), and linear CKA between pretrained and fine-tuned features
+\caption{Mean feature drift after fine-tuning (mean of seeds 0 and 1), and linear CKA between pretrained and fine-tuned features
 (1 = unchanged up to rotation).}
 \label{tab:drift}
 \small
@@ -450,12 +473,12 @@ Fusion of the six above & \textbf{0.941 $\pm$ 0.032} & \textbf{0.936 $\pm$ 0.025
 \cmidrule(lr){3-5}\cmidrule(lr){6-7}
 Backbone & Strategy & Train & Val seen & Val held-out & Train & Val held-out \\
 \midrule
-Supervised & FT & 0.281 & 0.282 & 0.260 & 0.885 & 0.956 \\
- & LP-FT & 0.119 & 0.119 & 0.115 & 0.926 & 0.965 \\
-DINOv2 & FT & 0.305 & 0.301 & 0.255 & 0.869 & 0.969 \\
- & LP-FT & 0.149 & 0.148 & 0.141 & 0.920 & 0.978 \\
-CLIP & FT & 0.389 & 0.387 & 0.378 & 0.707 & 0.868 \\
- & LP-FT & 0.140 & 0.139 & 0.137 & 0.860 & 0.919 \\
+Supervised & FT & 0.277 & 0.277 & 0.248 & 0.885 & 0.959 \\
+ & LP-FT & 0.126 & 0.129 & 0.119 & 0.922 & 0.962 \\
+DINOv2 & FT & 0.299 & 0.296 & 0.265 & 0.873 & 0.966 \\
+ & LP-FT & 0.145 & 0.146 & 0.141 & 0.923 & 0.977 \\
+CLIP & FT & 0.372 & 0.371 & 0.354 & 0.721 & 0.871 \\
+ & LP-FT & 0.135 & 0.135 & 0.129 & 0.860 & 0.918 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -473,6 +496,29 @@ Backbone & Seen (argmax) & Seen (reject) & Held-out & AUROC (centroid) & Proto \
 Supervised & 96.7 $\pm$ 0.4 & 84.3 $\pm$ 4.6 & 82.0 $\pm$ 6.0 & 0.925 $\pm$ 0.038 & 96.4 $\pm$ 1.8 \\
 DINOv2 & 97.5 $\pm$ 0.8 & 87.0 $\pm$ 3.2 & 82.4 $\pm$ 6.9 & 0.902 $\pm$ 0.049 & 97.1 $\pm$ 1.8 \\
 CLIP & 96.1 $\pm$ 1.2 & 73.3 $\pm$ 4.5 & 81.5 $\pm$ 4.8 & 0.834 $\pm$ 0.049 & 91.2 $\pm$ 3.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{LP, FT and LP-FT on the \texttt{novelty} split, mean $\pm$ half-range over seeds 0 and 1 (\%; AUROC 0--1). Each seed
+holds out different subclasses and retrains the model. FT has the highest AUROC for every backbone in both seeds.}
+\label{tab:twoseed}
+\small
+\begin{tabular}{llccccc}
+\toprule
+Backbone & Strategy & Seen (argmax) & Seen (reject) & Held-out & AUROC & Proto 1-shot \\
+\midrule
+Supervised & LP & 96.5 $\pm$ 0.2 & 87.0 $\pm$ 4.3 & 87.1 $\pm$ 2.6 & 0.958 $\pm$ 0.011 & 98.1 $\pm$ 1.3 \\
+ & FT & 97.6 $\pm$ 0.8 & 90.5 $\pm$ 1.2 & 90.6 $\pm$ 3.4 & 0.974 $\pm$ 0.014 & 98.3 $\pm$ 1.4 \\
+ & LP-FT & 97.7 $\pm$ 1.1 & 89.8 $\pm$ 0.8 & 87.4 $\pm$ 4.6 & 0.963 $\pm$ 0.016 & 98.1 $\pm$ 1.6 \\
+DINOv2 & LP & 97.3 $\pm$ 0.5 & 88.7 $\pm$ 0.4 & 88.0 $\pm$ 6.4 & 0.942 $\pm$ 0.034 & 98.7 $\pm$ 0.8 \\
+ & FT & 98.8 $\pm$ 0.3 & 93.1 $\pm$ 2.2 & 91.4 $\pm$ 7.0 & 0.963 $\pm$ 0.034 & 99.1 $\pm$ 0.5 \\
+ & LP-FT & 98.8 $\pm$ 0.1 & 89.9 $\pm$ 1.6 & 89.6 $\pm$ 5.5 & 0.950 $\pm$ 0.033 & 98.8 $\pm$ 1.0 \\
+CLIP & LP & 96.2 $\pm$ 1.2 & 76.9 $\pm$ 3.4 & 84.6 $\pm$ 2.0 & 0.883 $\pm$ 0.037 & 92.8 $\pm$ 1.4 \\
+ & FT & 97.9 $\pm$ 0.8 & 91.5 $\pm$ 0.7 & 90.4 $\pm$ 6.0 & 0.956 $\pm$ 0.026 & 97.1 $\pm$ 1.1 \\
+ & LP-FT & 97.9 $\pm$ 1.0 & 84.9 $\pm$ 0.2 & 88.7 $\pm$ 4.1 & 0.932 $\pm$ 0.029 & 97.0 $\pm$ 1.4 \\
 \bottomrule
 \end{tabular}
 \end{table}

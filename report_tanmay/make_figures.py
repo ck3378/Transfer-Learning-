@@ -149,8 +149,14 @@ def fig_seeds(d, S):
 def fig_distortion(d, rows):
     marks = {"lp": "o", "ft": "s", "lpft": "^"}
     fig, axes = plt.subplots(1, 3, figsize=(9.0, 2.6))
-    ft = [r for r in rows if r["strategy"] != "lp"]
-    many = len({r["seed"] for r in ft}) > 1
+    ft_all = [r for r in rows if r["strategy"] != "lp"]
+    ft = []                                  # panel (a): one bar group per backbone x strategy, mean over seeds
+    for r in ft_all:
+        if not any(q["backbone"] == r["backbone"] and q["strategy"] == r["strategy"] for q in ft):
+            same = [q for q in ft_all if q["backbone"] == r["backbone"] and q["strategy"] == r["strategy"]]
+            ft.append({"backbone": r["backbone"], "strategy": r["strategy"], "seed": 0,
+                       **{f"drift_{g}": float(np.mean([q[f"drift_{g}"] for q in same])) for g in ["train", "val_seen", "val_novel"]}})
+    many = False
     x = np.arange(len(ft))
     for i, (g, lab, c) in enumerate([("train", "train", "#444444"), ("val_seen", "val, seen subclasses", "#9a9a9a"),
                                      ("val_novel", "val, held-out subclasses", "#c44e52")]):
