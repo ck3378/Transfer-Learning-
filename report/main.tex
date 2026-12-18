@@ -38,7 +38,10 @@ adaptation strategies (LP, FT, LP-FT, WiSE-FT) under novelty-aware validation. F
 accuracy and helps CLIP's novelty detection most (AUROC $0.85\to0.93$); the feature distortion that motivates LP-FT
 does not appear. The hardest part was the novel \emph{superclass}: validation-tuned thresholds rejected 42\% of the test
 set. Replacing them with a kNN rule, then an ImageNet-label gate, then transductive cluster voting over DINOv2+CLIP
-embeddings raised leaderboard superclass accuracy from 85.28\% to 99.17\% and subclass accuracy to 95.64\% (baseline
+embeddings raised leaderboard superclass accuracy from 85.28\% to 99.17\% and subclass accuracy to 95.64\%. Finally,
+a \emph{synthetic shift set}, generated with a text-to-image model from the dataset's own prompt template, ranked our
+past submissions like the leaderboard (Spearman $\rho=0.79$) and exposed fish that one gate mapped to bird/reptile
+classes; fixing them gave our final result, \textbf{99.58\%} superclass and 95.64\% subclass accuracy (baseline
 80.42\% / 13.10\%). We also report what failed: a CLIP open-vocabulary gate, larger gates, a learned outlier-exposure
 gate and self-training.
 \end{abstract}
@@ -53,7 +56,7 @@ features survive training). Our proposal set out to measure this on a $3\times4$
 strategies (Section~\ref{sec:matrix}). This report also covers everything we built on top of it to handle the novel
 classes in the real test set (Section~\ref{sec:leaderboard}): a diagnosis of why validation thresholds fail on the novel
 superclass, a test composition inferred from leaderboard scores, three superclass novelty rules that took us from
-85.28\% to 99.17\%, and our negative results, including a disclosure of one test-informed choice (Section~\ref{sec:clip}).
+85.28\% to 99.17\%, a synthetic validation set that took us to 99.58\%, and our negative results, including a disclosure of one test-informed choice (Section~\ref{sec:clip}).
 
 %=====================================================================================================================
 \section{Related work}
@@ -148,12 +151,13 @@ trails every pretrained backbone on novelty AUROC (0.87) and 1-shot prototypes (
 %=====================================================================================================================
 \section{Results II: from validation to the leaderboard}\label{sec:leaderboard}
 \textbf{How we reached the final version.} Figure~\ref{fig:journey} follows the superclass errors from the baseline to
-v10 (App.~Fig.~\ref{fig:breakdown} splits them into seen and novel errors and adds subclass accuracy; App.~Table~\ref{tab:versions}
+the final v12b (App.~Fig.~\ref{fig:breakdown} splits them into seen and novel errors and adds subclass accuracy; App.~Table~\ref{tab:versions}
 lists every candidate, submitted or not). There were three phases. \emph{Thresholds (v1--v3):} rejection fixed novel
 subclasses at once (subclass 13\%$\to$89\%), but superclass thresholds rejected far too much (v2: 1,621 seen images
 wrong) or the wrong images (v3: 390 novel images missed). \emph{Label-space gate (v4):} reading the pretrained ImageNet
 head cut errors from 836 to 198, the largest step. \emph{Test-set structure (v8--v10):} cluster voting halved the
-remaining errors (198$\to$93) and lifted subclass accuracy from 90\% to 95.6\%. The only step back after v4 was the
+remaining errors (198$\to$93) and lifted subclass accuracy from 90\% to 95.6\%. \emph{Synthetic validation (v12b):} a
+generated shift set exposed missed fish, halving the errors again (93$\to$47). The only step back after v4 was the
 test-informed CLIP gate (v7). Figure~\ref{fig:pipeline} shows the final system.
 
 \begin{figure}[t]
@@ -181,7 +185,8 @@ v3 & 92.52 & 94.44 & 87.66 & 89.99 & 75.73 & 93.84 \\
 v4 & 98.23 & 98.70 & 97.03 & 90.00 & 75.47 & 93.92 \\
 v7 & 98.09 & 98.78 & 96.36 & 90.15 & 77.11 & 93.67 \\
 v8 & 98.99 & n/r & n/r & n/r & n/r & n/r \\
-v10 & \textbf{99.17} & \textbf{99.55} & \textbf{98.20} & \textbf{95.64} & \textbf{89.31} & \textbf{97.34} \\
+v10 & 99.17 & \textbf{99.55} & 98.20 & \textbf{95.64} & \textbf{89.31} & \textbf{97.34} \\
+v12b (final) & \textbf{99.58} & 99.54 & \textbf{99.68} & \textbf{95.64} & \textbf{89.31} & \textbf{97.34} \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -241,19 +246,21 @@ training and test images \emph{together} and decide per cluster (Algorithm~2), a
 \begin{tikzpicture}[font=\scriptsize, node distance=3mm and 5mm,
   box/.style={draw=black!55, rounded corners=2pt, align=center, inner sep=2.5pt, text width=#1},
   box/.default=2.3cm, arr/.style={-{Stealth[length=4pt]}, black!65}]
-\node[box] (gate) {ViT-B/16 ImageNet head: mass on bird/dog/reptile};
+\node[box] (gate) {ViT-B/16 + BEiT-v2-L ImageNet heads: mass on bird/dog/reptile};
 \node[box, above=of gate] (emb) {DINOv2 ViT-B/14 + CLIP ViT-L/14 embeddings};
 \node[box, below=of gate] (heads) {DINOv2 LP-FT heads: superclass, subclass, energy};
 \node[box=1.5cm, left=of gate] (img) {test + training images};
 \node[box, right=of emb] (km) {$k$-means, $k\in\{1000,1400,1800\}$ $\times$ 3 seeds};
 \node[box=2.7cm, right=of gate, xshift=8mm] (vote) {per cluster: known (training images $\ge$15\%) $\to$ their label; else gate vote $\to$ \novel{} or new breed};
 \node[box=1.7cm, right=of vote] (cons) {majority over 9 runs};
-\node[box=1.7cm, below=of cons] (ref) {BEiT + CLIP referee $\to$ CSV};
+\node[box=1.7cm, below=of cons] (ref) {BEiT + CLIP referee};
+\node[box=1.7cm, below=of ref] (fish) {BEiT top-1 outside bird/dog/reptile $\to$ \novel{}};
 \draw[arr] (img) -- (emb.west); \draw[arr] (img) -- (gate); \draw[arr] (img) -- (heads.west);
 \draw[arr] (emb) -- (km); \draw[arr] (km) -- (vote); \draw[arr] (gate) -- (vote); \draw[arr] (heads.east) -- (vote);
-\draw[arr] (vote) -- (cons); \draw[arr] (cons) -- (ref);
+\draw[arr] (vote) -- (cons); \draw[arr] (cons) -- (ref); \draw[arr] (ref) -- (fish);
 \end{tikzpicture}
-\caption{The final system (v10): 99.17\% superclass and 95.64\% subclass accuracy on the leaderboard.}
+\caption{The final system (v12b = v10 + the BEiT step of Section~\ref{sec:synth}): 99.58\% superclass and 95.64\%
+subclass accuracy on the leaderboard (rank 12).}
 \label{fig:pipeline}
 \end{figure}
 
@@ -271,6 +278,35 @@ set, and re-predicted the rest. New-breed detection fell on both validation seed
 App.~Fig.~\ref{fig:transductive}): the confident ``new breed'' pseudo-labels are the easy ones, so the classifier pulls
 borderline new breeds toward known breeds. It changed 52 test superclass labels we could not check, so we kept v10.
 
+\subsection{v12b: a synthetic shift set as a local proxy (final version)}\label{sec:synth}
+Every superclass decision after v4 could only be judged on the leaderboard, because no local split contains novel
+animals that look like the test set. The training CSV, however, records the prompt each image was generated from
+(``nature photograph of a \{superclass\}, specifically a \{ImageNet class name\}, centered composition,
+photorealistic, 8k, \ldots''). We reused that template with an open text-to-image diffusion model (SD-Turbo, 1 step,
+downscaled to $64\times64$, JPEG quality 75 as in the data) to generate 1,418 labeled images
+(App.~Fig.~\ref{fig:synth}a): 708 \emph{novel-superclass} images of the 177 ImageNet animal classes outside
+bird/dog/reptile (fish, insects, spiders, crustaceans, mammals, \ldots), 536 \emph{new-breed} images of the 134
+ImageNet bird/dog/reptile classes not among our 87, and 174 images of our seen classes. The vocabulary is fixed by the
+ImageNet taxonomy, not by the test set.
+
+\textbf{Does the proxy work?} We re-ran every submitted superclass rule on these images (our re-implementations match
+the submitted CSVs exactly) and weighted the three groups by the inferred test composition. The synthetic score ranks
+the seven submissions like the leaderboard (Spearman $\rho=0.79$, $p=0.036$; App.~Fig.~\ref{fig:synth}b,
+App.~Table~\ref{tab:synth}). It confirmed that the BEiT/CLIP referee fixes new breeds given the wrong known superclass
+(35$\to$0 errors), and it explains its one miss: v7 failed on pterosaurs, which are not in ImageNet and so not in the
+synthetic set.
+
+\textbf{What it found.} Scoring gate variants for the cluster vote showed that letting BEiT-v2-L also vote ``novel''
+calls about 55 more test images novel. Their best BEiT match is mostly a fish (31 goldfish, 7 rock beauty, 4
+barracouta, a tench, a puffer, an eel), which the ViT-B gate had put on bird/reptile classes, so v10 labeled them
+reptile or bird. Fish are ImageNet classes outside our three superclasses, so our own rule says they are novel. v12b
+adds to v10 the 48 such images whose BEiT top-1 class is outside bird/dog/reptile (we left out 9 whose top-1 was a
+lizard, frog, bird or snake); its novel count, 3,160, matches the inferred 3,161. The leaderboard gave \textbf{99.58\%}
+superclass accuracy (novel 98.20$\to$99.68\%), inside the 99.55--99.60\% we predicted, and rank 12. Subclass accuracy
+is unchanged because those images were already new breeds. \textbf{Disclosure:} the 48 images were selected by
+inspecting model predictions on unlabeled test images (no labels), and earlier we had read another team's
+description mentioning fish; the synthetic vocabulary itself does not depend on either.
+
 %=====================================================================================================================
 \section{Discussion}
 \textbf{What transferred.} For the proposal's question, pretraining mattered more than adaptation: frozen DINOv2 and
@@ -282,11 +318,13 @@ detector.
 \textbf{Strengths.} Thresholds are cross-fit, every number has a stated split, LP results have 5-seed variance, and
 each submission after v3 was chosen from local checks plus the composition constraint of Section~\ref{sec:task}.
 
-\textbf{Limitations.} (i) FT, LP-FT and WiSE-FT are single-seed and 5 epochs, so sub-point gaps are noise. (ii) No
-local split has a novel superclass close to the known ones, so superclass changes after v4 could only be judged on the
-leaderboard, and matching the novel count did not predict gains (v3, v7). (iii) The ImageNet gate relies on this
+\textbf{Limitations.} (i) FT, LP-FT and WiSE-FT are single-seed and 5 epochs, so sub-point gaps are noise. (ii) Our
+real splits have no novel superclass close to the known ones, and matching the novel count did not predict gains (v3,
+v7); the synthetic set fixes this only for animals in ImageNet's vocabulary, and its error rates are higher than the
+test's, so it ranks rules but does not predict their scores. (iii) The ImageNet gate relies on this
 dataset's classes being ImageNet classes. (iv) Cluster voting is transductive: it uses unlabeled test images, never
-their labels. (v) v7's pterosaur concepts were test-informed (Section~\ref{sec:clip}).
+their labels. (v) v7's pterosaur concepts were test-informed (Section~\ref{sec:clip}), and v12b's 48 images were picked by
+inspecting unlabeled test predictions (Section~\ref{sec:synth}).
 
 %=====================================================================================================================
 \section*{Contributions and code}
@@ -295,10 +333,11 @@ Colab runner.
 \textbf{Tanmay Agarwal:} novelty-aware splits, novelty scores, temperature scaling and two-level rejection, FT / LP-FT /
 WiSE-FT, the $3\times4$ matrix, prototype and prior-shift analyses, scratch CNN, 5-seed error bars.
 \textbf{Charvi Keswani:} leaderboard submissions and analysis, test-composition inference, kNN rule, ImageNet-label and
-learned gates, CLIP-L gate, cluster voting and consensus, self-training, figures.
+learned gates, CLIP-L gate, cluster voting and consensus, self-training, synthetic shift set, figures.
 {\sloppy Code: \texttt{run.py} reproduces Section~\ref{sec:matrix}; \texttt{knn\_super.py}, \texttt{imagenet\_gate.py},
 \texttt{learned\_gate.py}, \texttt{clip\_gate.py}, \texttt{final\_gate.py}, \texttt{cluster\_vote.py} and
-\texttt{self\_train.py} reproduce Section~\ref{sec:leaderboard}; \texttt{report/make\_figures.py} draws the figures.\par}
+\texttt{self\_train.py}, \texttt{synth\_data.py}, \texttt{synth\_eval.py} and \texttt{synth\_variants.py} reproduce
+Section~\ref{sec:leaderboard}; \texttt{report/make\_figures.py} draws the figures.\par}
 
 %=====================================================================================================================
 \small
@@ -422,8 +461,10 @@ v6 & v5 + DINOv2 LP-FT heads & 3,194 & 218 & -- & -- \\
 v7 & v4 + CLIP-L rescue + pterosaur override + LP-FT & 3,142 & 196 & 98.09 & 90.15 \\
 v8 & cluster voting, one clustering ($k$=1400) + LP-FT & 3,114 & 182 & 98.99 & n/r \\
 v9 & consensus of 9 clusterings & 3,112 & 168 & -- & -- \\
-v10 & v9 + BEiT/CLIP superclass referee & 3,112 & 165 & \textbf{99.17} & \textbf{95.64} \\
+v10 & v9 + BEiT/CLIP superclass referee & 3,112 & 165 & 99.17 & \textbf{95.64} \\
 v11 & v10 + self-training & 3,103 & 192 & -- & -- \\
+v12 & v10 with ViT-B OR BEiT cluster gate & 3,169 & -- & -- & -- \\
+v12b & v10 + images whose BEiT top-1 is outside bird/dog/reptile (final) & 3,160 & -- & \textbf{99.58} & 95.64 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -447,6 +488,42 @@ because the per-image heads were trained on the seed-0 split.}
 \label{fig:transductive}
 \end{figure}
 
+\clearpage
+\section{The synthetic shift set}\label{app:synth}
+Generated images and the check that they rank our submissions like the leaderboard (Section~\ref{sec:synth}).
+
+\begin{figure}[h!]
+\centering
+\includegraphics[width=\linewidth]{figures/fig6_synth.pdf}
+\caption{(a) Synthetic images from the dataset's prompt template (shown at their real $64\times64$ resolution):
+novel-superclass animals (goldfish, tarantula, koala, monarch), new breeds not in our training classes (flamingo,
+borzoi, box turtle, toucan) and seen classes. (b) Each submission's synthetic test-weighted superclass accuracy against
+its leaderboard score: the synthetic set ranks them in nearly the same order (Spearman $\rho=0.79$, $p=0.036$); v7 is
+the outlier because its failure involved pterosaurs, which ImageNet lacks.}
+\label{fig:synth}
+\end{figure}
+
+\begin{table}[h!]
+\centering\small
+\caption{Superclass rules on the synthetic set (708 novel-superclass, 536 new-breed, 174 seen images). Test-like =
+accuracies weighted 28 / 51 / 21\% like the inferred test set. v1--v10 re-run with the submitted rules (DINOv2 LP heads).}
+\label{tab:synth}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Rule & Novel caught & New breed correct & Seen correct & Test-like & Leaderboard \\
+\midrule
+v1 & 98.73 & 75.56 & 86.78 & 84.44 & 89.13 \\
+v2 & 99.15 & 53.54 & 85.63 & 73.09 & 85.28 \\
+v3 & 91.10 & 81.16 & 98.28 & 87.51 & 92.52 \\
+v4 & 99.44 & 90.86 & 96.55 & 94.46 & 98.23 \\
+v5 & 99.72 & 89.37 & 97.70 & 94.02 & -- \\
+v7 & 99.44 & 99.25 & 98.28 & 99.10 & 98.09 \\
+v8 & 99.58 & 93.84 & 97.13 & 96.15 & 98.99 \\
+v9 & 99.58 & 92.91 & 97.70 & 95.79 & -- \\
+v10 & 99.58 & 99.07 & 97.70 & 98.93 & 99.17 \\
+\bottomrule
+\end{tabular}
+\end{table}
 \clearpage
 
 \end{document}

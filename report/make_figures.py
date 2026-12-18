@@ -181,6 +181,7 @@ LB = [  # version, what changed, super overall / seen / unseen, sub overall / se
     ("v7", "CLIP-L gate\n+ LP-FT", 98.09, 98.78, 96.36, 90.15, 77.11, 93.67),
     ("v8", "cluster\nvoting", 98.99, None, None, None, None, None),
     ("v10", "9-run consensus\n+ referee", 99.17, 99.55, 98.20, 95.64, 89.31, 97.34),
+    ("v12b", "+ BEiT gate\n(fish fix)", 99.58, 99.54, 99.68, 95.64, 89.31, 97.34),
 ]
 
 
@@ -206,7 +207,7 @@ def fig_journey():
     ax.set_ylim(15, 4500)
     ax.set_yticks([25, 50, 100, 200, 500, 1000, 2000], ["25", "50", "100", "200", "500", "1,000", "2,000"])
     ax.minorticks_off()
-    ax.set_xticks(x, [f"{r[0]}\n{r[1]}" for r in LB], fontsize=6.3)
+    ax.set_xticks(x, [f"{r[0]}\n{r[1]}" for r in LB], fontsize=5.8)
     ax.set_xlim(-0.5, len(vs) - 0.5)
     ax.set_ylabel("Superclass errors on 11,180 test images\n(log scale)")
     ax.grid(axis="y", which="both")
@@ -226,7 +227,7 @@ def fig_breakdown():
     a.bar(x, nov_err, 0.6, bottom=np.array(seen_err) + 8, color=C2, label="novel image missed", zorder=2)
     a.set_ylim(0, 1900)
     for xi, s_, n_, r in zip(x, seen_err, nov_err, rows):
-        a.text(xi, s_ + n_ + 30, f"{s_}+{n_}", ha="center", fontsize=6.3, color=INK)
+        a.text(xi, s_ + n_ + 30 + (70 if xi % 2 else 0) * (s_ + n_ < 300), f"{s_}+{n_}", ha="center", fontsize=5.8, color=INK)
     a.set_xticks(x, vs, fontsize=7)
     a.set_ylabel("Superclass errors")
     a.set_title("(a) Superclass errors: seen + novel\n(baseline 69+2,121; v8 not broken down)", fontsize=7.5)
@@ -247,7 +248,49 @@ def fig_breakdown():
     fig.savefig(os.path.join(OUT, "fig1b_breakdown.pdf"))
 
 
+# ---------------------------------------------------------------- 6. synthetic shift set (synth_data.py / synth_eval.py)
+def fig_synth():
+    import pandas as pd
+    import torch
+    from PIL import Image
+    root = os.path.join(os.path.dirname(OUT), "..")
+    T = pd.read_csv(os.path.join(root, "data", "synth_data.csv"))
+    E = torch.load(os.path.join(root, "features", "synth_eval.pt"), weights_only=False)
+    fig = plt.figure(figsize=(W, 2.55))
+    gs = fig.add_gridspec(3, 7, width_ratios=[1, 1, 1, 1, 0.55, 2.6, 0.05], wspace=0.05, hspace=0.12)
+    picks = {"novel_super": ["goldfish", "tarantula", "koala", "monarch"],
+             "new_breed": ["flamingo", "borzoi", "box turtle", "toucan"],
+             "seen": ["Scotch terrier", "Chihuahua", "king penguin", "Komodo dragon"]}
+    rowname = {"novel_super": "novel\nsuperclass", "new_breed": "new\nbreed", "seen": "seen\nclass"}
+    for r, (g, names) in enumerate(picks.items()):
+        for c, n in enumerate(names):
+            ax = fig.add_subplot(gs[r, c])
+            row = T[(T.group == g) & (T.name.str.split(",").str[0] == n)]
+            if len(row):
+                ax.imshow(Image.open(os.path.join(root, "data", "synth_images", row.image.iloc[0])))
+            ax.set_xticks([]); ax.set_yticks([])
+            for sp in ax.spines.values():
+                sp.set_visible(False)
+            if c == 0:
+                ax.set_ylabel(rowname[g], fontsize=6.5, rotation=0, ha="right", va="center", labelpad=4)
+    fig.text(0.29, 0.97, "(a) generated with the dataset's prompt template", ha="center", fontsize=7.5, fontweight="bold")
+    ax = fig.add_subplot(gs[:, 5])
+    lb = {"v1": 89.13, "v2": 85.28, "v3": 92.52, "v4": 98.23, "v7": 98.09, "v8": 98.99, "v10": 99.17}
+    xs = [E["scores"][v]["test_like"] for v in lb]
+    ys = list(lb.values())
+    ax.scatter(xs, ys, s=28, color=C1, edgecolor="white", linewidth=0.8, zorder=3)
+    for v, xv, yv in zip(lb, xs, ys):
+        off = {"v4": (-12, -2), "v7": (3, -9), "v8": (-12, 2), "v10": (-4, 4)}.get(v, (4, 3))
+        ax.annotate(v, (xv, yv), textcoords="offset points", xytext=off, fontsize=6.5)
+    ax.set_xlabel("Synthetic set, test-weighted superclass acc. (%)", fontsize=7)
+    ax.set_ylabel("Leaderboard superclass acc. (%)", fontsize=7)
+    ax.grid(axis="both")
+    ax.set_title(f"(b) proxy vs. leaderboard (Spearman $\\rho$ = {E['spearman']:.2f})", fontsize=7.5)
+    ax.tick_params(labelsize=6.5)
+    fig.savefig(os.path.join(OUT, "fig6_synth.pdf"))
+
+
 if __name__ == "__main__":
-    for f in (fig_journey, fig_breakdown, fig_matrix, fig_scores, fig_gates, fig_transductive):
+    for f in (fig_synth, fig_journey, fig_breakdown, fig_matrix, fig_scores, fig_gates, fig_transductive):
         f()
     print("wrote", sorted(os.listdir(OUT)))
