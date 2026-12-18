@@ -2,7 +2,7 @@
 
 Team: Alex Gu (ag5174), Charvi Keswani (ck3378), Tanmay Agarwal (ta2830)
 Mentor TA: Vaishnavi Kannan
-**Final report + code due: Monday Dec 14, 2:00 pm (Gradescope).**
+**Final report + code due: Dec 18 (moved from Dec 14; confirm exact time on Gradescope).**
 
 ## How to work with Alex
 - Alex is learning PyTorch through this project. Explain what each piece of code does and why, not just what changed.
@@ -16,7 +16,7 @@ Class proportions also differ between train and test.
 
 Grading is on the methods explored and the quality of analysis, NOT leaderboard rank.
 Leaderboard metrics: super/sub accuracy (overall, seen, unseen) + super/sub **cross-entropy**.
-**Max 5 graded leaderboard submissions per team** — do comparisons on local validation.
+**Max 10 graded leaderboard submissions per team (raised from 5; ~4–5 used as of Dec 18)** — do comparisons on local validation.
 
 ### Baseline to beat (CLIP ViT-B/32, from the competition PDF)
 | | Super acc | Sub acc |
