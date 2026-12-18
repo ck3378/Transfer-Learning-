@@ -1,6 +1,6 @@
 # COMS 4776 Final Project — Transfer Learning Under Hierarchical Distribution Shift
 
-Alex Gu (ag5174), Charvi Keswani (ck3378), Tanmay Agarwal (ta2830). Due **Mon Dec 14, 2:00 pm**.
+Alex Gu (ag5174), Charvi Keswani (ck3378), Tanmay Agarwal (ta2830). 
 Full plan and conventions: [`CLAUDE.md`](CLAUDE.md).
 
 ## Layout
@@ -10,6 +10,13 @@ wise_ft.py           # WiSE-FT weight interpolation between an LP and an FT/LP-F
 make_submission.py   # leaderboard CSV for a finished run (writes the file only; doesn't submit)
 analysis.py          # proposal metrics: nearest-centroid prototypes for novel subclasses, label-shift (prior) eval + EM
 analyze_runs.py      # builds the 3 x 4 backbone x strategy matrix + WiSE-FT curve from finished runs
+distortion.py        # why the matrix looks the way it does: feature drift after FT, centroid geometry vs AUROC
+# superclass rejection beyond the head scores (see "Superclass gates" below)
+knn_super.py         # kNN superclass score (Sun et al. 2022); also applies the gate / mask rules and writes a CSV
+imagenet_gate.py     # probability mass of an ImageNet-1k classifier on bird/dog/reptile classes
+learned_gate.py      # logistic regression on gate + kNN signals, CIFAR-100 as outside images (outlier exposure)
+clip_gate.py final_gate.py   # CLIP ViT-L/14 zero-shot gate and the combined rule (test-informed, see docstrings)
+cluster_vote.py      # transductive: cluster train + test features, decide per cluster
 data.py model.py extract_features.py train.py evaluate.py   # pipeline pieces
 tests/         # fast unit tests, no GPU or weights needed:  python -m pytest tests -q
 splits/        # saved validation splits (committed — everyone uses the same ones)
@@ -110,6 +117,34 @@ The held-out-class metrics (rejection accuracy, AUROC) vary by 3–7 points / 0.
 argmax accuracy (about 1 point). So in the single-seed matrix above, only large gaps are trustworthy: CLIP-LP's low seen
 accuracy under rejection, pretrained vs scratch, and the EM gain (about +0.9 points in every seed average). Which novelty
 score is best is **not** stable across seeds, except that centroid is best for the supervised ViT on average.
+
+## Why the matrix looks this way (`distortion.py`)
+Full table: [`docs/results_distortion.md`](docs/results_distortion.md). Figure: `docs/distortion.png`.
+
+- **FT does move the features more than LP-FT, as Kumar et al. predict**: mean cosine drift on training images is
+  0.28 / 0.31 / 0.39 (supervised / DINOv2 / CLIP) after FT against 0.12 / 0.15 / 0.14 after LP-FT.
+- **But the drift is almost the same on held-out subclasses as on training images** (e.g. 0.26 vs 0.28), so the
+  train/held-out mismatch that causes Kumar et al.'s OOD drop is small here. That is the checked reason why LP-FT
+  doesn't beat FT on this split: the features move, but they move together.
+- **Rejection quality follows one geometric quantity.** `gap_sd` = how much closer seen val images are to their
+  nearest trained centroid than held-out images are, in pooled standard deviations. Over 21 models (3 backbones ×
+  5 LP seeds, plus the 6 fine-tuned models) its rank correlation with the best-score subclass AUROC is 0.96.
+- **CLIP LP is the weakest at rejection because its trained classes are packed closer together** (seen margin 0.14
+  against 0.26–0.28 for the other two). FT raises CLIP's margin to 0.37, which is where its AUROC gain comes from.
+- **Seed variance is variance in which subclasses are held out**: `near seen` barely changes between seeds
+  (±0.01) while `near novel` ranges over 0.44–0.57 for DINOv2.
+
+## Superclass gates
+The head scores confuse "new breed of a known animal" with "new animal". These scripts replace the superclass
+rejection rule only; the subclass rule is unchanged. Each docstring states what is tuned on and what it assumes.
+
+| Script | Rule | Uses beyond our training set |
+|---|---|---|
+| `knn_super.py` | cosine to the k-th nearest training feature, threshold from the LOSO splits | nothing |
+| `imagenet_gate.py` | ImageNet-1k head's mass on bird/dog/reptile classes < 0.5 | ImageNet label vocabulary |
+| `learned_gate.py` | logistic regression on three gate masses + kNN similarity | CIFAR-100 as outside images |
+| `clip_gate.py`, `final_gate.py` | CLIP ViT-L/14 zero-shot vocabulary, combined with the gates above | **test-informed** (pterosaur prompts) |
+| `cluster_vote.py` | k-means over train + test features, one decision per cluster | unlabeled test images (transductive) |
 
 ## Linear-probe detail (seed 0, val, cross-fit)
 `novelty` split. Bold = score `run.py` picked for that backbone.

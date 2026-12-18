@@ -116,6 +116,42 @@ def seed_table(a):
     print("\n".join(lines) + "\n")
 
 
+def matrix_seed_table(a):
+    """LP / FT / LP-FT for every backbone over several seeds: mean and half-range (with 2 seeds a std is not
+    meaningful, so we print mean ± |difference|/2 and keep the per-seed values in the JSON)."""
+    s2s = data.sub_to_super(data.load_train_table(a.root))
+    keys = [("argmax_sub_seen", "Sub seen (argmax)"), ("rej_sub_seen", "Sub seen (w/ rejection)"),
+            ("rej_sub_unseen", "Sub unseen (novel)"), ("auroc_sub", "AUROC sub"), ("proto1", "Proto 1-shot")]
+    names = {"lp": "LP", "ft": "FT", "lpft": "LP-FT"}
+    lines = [f"# LP / FT / LP-FT on the `{a.split}` split over seeds {a.matrix_seeds}: mean ± half-range", "",
+             "| Backbone | Strategy | n | " + " | ".join(k[1] for k in keys) + " |", "|---|---|---|" + "---|" * len(keys)]
+    raw = {}
+    for bb in a.backbones:
+        for st in STRATS:
+            rows = []
+            for seed in a.matrix_seeds:
+                heads, feats = load_run(a.out, f"{bb}_{st}_{a.split}_s{seed}")
+                if heads is None:
+                    continue
+                m = summarize(heads, feats, data.get_split(a.root, a.split, seed), s2s, seed)
+                rows.append({"seed": seed, **{k: m[k] for k in ("argmax_sub_seen", "rej_sub_seen", "rej_sub_unseen", "auroc_sub")},
+                             "proto1": m["prototype_novel_sub"].get("1shot")})
+            if not rows:
+                continue
+            raw[f"{bb}_{st}"] = rows
+            cells = []
+            for k, _ in keys:
+                v = [r[k] for r in rows]
+                d = 3 if k.startswith("auroc") else 1
+                cells.append(f"{sum(v) / len(v):.{d}f} ± {(max(v) - min(v)) / 2:.{d}f}")
+            lines.append(f"| {bb} | {names[st]} | {len(rows)} | " + " | ".join(cells) + " |")
+    with open(os.path.join(a.out, "results_matrix_seeds.md"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    with open(os.path.join(a.out, "results_matrix_seeds.json"), "w") as f:
+        json.dump(raw, f, indent=2)
+    print("\n".join(lines) + "\n")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -126,9 +162,13 @@ def main(argv=None):
     ap.add_argument("--seeds", type=int, nargs="*", default=[],
                     help="also write results_seeds.md: LP mean +- std over these seeds (each seed = different held-out subclasses)")
     ap.add_argument("--backbones", nargs="+", default=["supervised", "dinov2", "clip"])
+    ap.add_argument("--matrix_seeds", type=int, nargs="*", default=[],
+                    help="also write results_matrix_seeds.md: LP / FT / LP-FT averaged over these seeds")
     a = ap.parse_args(argv)
     if a.seeds:
         seed_table(a)
+    if a.matrix_seeds:
+        matrix_seed_table(a)
     split = data.get_split(a.root, a.split, a.seed)
     s2s = data.sub_to_super(data.load_train_table(a.root))
 
