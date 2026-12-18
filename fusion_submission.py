@@ -39,7 +39,9 @@ from evaluate import NOVEL_SUB, NOVEL_SUPER, choose_tau, class_centroids, fit_te
 from imagenet_gate import gate_path, gate_scores
 from make_submission import EXPECTED_ROWS, to_frame
 from run import split_masks
-from subclass_novelty import (LP_CFG, TRANSFER_SCORES, knn_class_score, knn_global_score, mahalanobis_score)
+from imagenet_gate import class_to_super
+from subclass_novelty import (LP_CFG, TRANSFER_SCORES, gate_sub_score, knn_class_score, knn_global_score,
+                              mahalanobis_score, subclass_to_imagenet)
 from train import train_linear_probe
 
 
@@ -79,7 +81,10 @@ def main():
     ap.add_argument("--sub_rule", choices=["fusion"] + TRANSFER_SCORES, default="fusion")
     ap.add_argument("--seed", type=int, default=0, help="novelty split used for calibration")
     ap.add_argument("--gate_tau", type=float, default=0.5)
-    ap.add_argument("--w_seen", type=float, default=0.5)
+    ap.add_argument("--w_seen", type=float, default=0.5,
+                    help="threshold objective weight on seen accuracy; 0.29 = seen share among known-superclass test images")
+    ap.add_argument("--fusion_gate", action="store_true",
+                    help="add the ImageNet subclass-gate score to the fusion (label-vocabulary overlap)")
     ap.add_argument("--k_class", type=int, default=5)
     ap.add_argument("--k_global", type=int, default=10)
     ap.add_argument("--out", default=".")
@@ -103,10 +108,16 @@ def main():
     cal.T = fit_temperature(sub_l_v[~is_novel], yb_v[~is_novel])
     _, _, pred_v, S_v = cal(feats["z"][is_val])
     correct_v = pred_v == yb_v
+    cols = list(TRANSFER_SCORES)
+    if a.fusion_gate:   # 'known' ImageNet classes = subclasses the calibration heads trained on (75) / final heads (87)
+        sub2in, animal_in = subclass_to_imagenet(a.root), (class_to_super() >= 0).nonzero().squeeze(1)
+        trained = torch.tensor(sorted(set(range(NOVEL_SUB)) - set(split["novel_sub"])))
+        S_v["in1k_gate"] = gate_sub_score(g_tr["logits"][is_val], sub2in[trained], animal_in)
+        cols.append("in1k_gate")
     gate_keep_v = gate_scores(g_tr["logits"][is_val])[0] >= a.gate_tau    # subclass tau is fit on gate-kept images
 
     if a.sub_rule == "fusion":
-        X_v = torch.stack([S_v[k] for k in TRANSFER_SCORES], 1).double().numpy()
+        X_v = torch.stack([S_v[k] for k in cols], 1).double().numpy()
         gen = torch.Generator().manual_seed(a.seed)
         fold = (torch.randperm(len(yb_v), generator=gen) % 2 == 0).numpy()
         models, oof = [], np.empty(len(yb_v))
@@ -118,7 +129,7 @@ def main():
             models.append((clf, m, s))
 
         def score_fn(S):                           # test score = average of the two fold models
-            X = torch.stack([S[k] for k in TRANSFER_SCORES], 1).double().numpy()
+            X = torch.stack([S[k] for k in cols], 1).double().numpy()
             return torch.from_numpy(np.mean([c.decision_function((X - m) / s) for c, m, s in models], 0)).float()
         s_v = torch.from_numpy(oof).float()
     else:
@@ -140,13 +151,17 @@ def main():
     # ---- 3. test predictions
     sup_l, _, pred, S_t = final(test["z"])
     rej_sup = gate_scores(g_te["logits"])[0] < a.gate_tau
+    if a.fusion_gate:
+        known_test = torch.arange(NOVEL_SUB) if a.heads == "all" else trained
+        S_t["in1k_gate"] = gate_sub_score(g_te["logits"], sub2in[known_test], animal_in)
     s_t = score_fn(S_t)
     super_pred = torch.where(rej_sup, torch.full_like(pred, NOVEL_SUPER), sup_l.argmax(1))
     sub_pred = torch.where(rej_sup | (s_t < tau), torch.full_like(pred, NOVEL_SUB), pred)
 
     df = to_frame(test["names"], super_pred, sub_pred)
     assert len(df) == EXPECTED_ROWS, len(df)
-    name = f"{a.backbone}_gate_{a.sub_rule}_heads{a.heads}_s{a.seed}"
+    name = (f"{a.backbone}_gate_{a.sub_rule}{'+gate' if a.fusion_gate else ''}_heads{a.heads}_s{a.seed}"
+            + (f"_w{a.w_seen:g}" if a.w_seen != 0.5 else ""))
     for d in ("submissions", "results"):
         os.makedirs(os.path.join(a.out, d), exist_ok=True)
     df.to_csv(os.path.join(a.out, "submissions", name + ".csv"), index=False)
