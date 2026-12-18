@@ -14,6 +14,7 @@ novelty split given the new superclass rule.
 
     python knn_super.py --backbone dinov2 --out . --root data [--k 10]          # kNN superclass rule (v3)
     python knn_super.py --backbone dinov2 --out . --root data --super_rule gate  # ImageNet gate (v4, imagenet_gate.py)
+    python knn_super.py --backbone dinov2 --super_rule gate --gate_models beitv2_l --tiebreak_knn --tag v5_beitknn  # v5
 Writes submissions/<backbone>_lp_novelty_s0_<rule>super.csv and results/<same>.json.
 """
 import argparse
@@ -93,6 +94,11 @@ def main():
     ap.add_argument("--super_rule", default="knn", choices=["knn", "gate"])
     ap.add_argument("--k", type=int, default=10)
     ap.add_argument("--gate_tau", type=float, default=0.5, help="ImageNet gate: novel iff mass < this")
+    ap.add_argument("--gate_models", nargs="+", default=["supervised"],
+                    help="imagenet_gate.MODELS tags whose bird/dog/reptile mass is averaged (v4: supervised; v5: beitv2_l)")
+    ap.add_argument("--tiebreak_knn", action="store_true", help="let DINOv2 kNN decide when the gate mass is in --band")
+    ap.add_argument("--band", nargs=2, type=float, default=[0.3, 0.7])
+    ap.add_argument("--tag", default=None, help="suffix for the output files (default: <super_rule>super)")
     ap.add_argument("--sub_score", default=None, help="subclass score; default = the one run.py picked")
     a = ap.parse_args()
 
@@ -129,13 +135,26 @@ def main():
         info.update(tau_knn=tau_knn, loso_folds=folds)
     else:                        # ImageNet-1k head of the supervised ViT: novel iff mass on bird/dog/reptile < 0.5
         from imagenet_gate import gate_path, gate_scores
-        g_tr = torch.load(gate_path(a.out, "train"), weights_only=False)
-        g_te = torch.load(gate_path(a.out, "test"), weights_only=False)
-        assert g_tr["names"] == feats["names"] and g_te["names"] == test["names"]
-        m_tr, _, _ = gate_scores(g_tr["logits"])
-        m_te, _, _ = gate_scores(g_te["logits"])
+        m_tr = m_te = 0
+        for tag in a.gate_models:                  # average the bird/dog/reptile mass over the gate models
+            g_tr = torch.load(gate_path(a.out, "train", tag), weights_only=False)
+            g_te = torch.load(gate_path(a.out, "test", tag), weights_only=False)
+            assert g_tr["names"] == feats["names"] and g_te["names"] == test["names"]
+            m_tr = m_tr + gate_scores(g_tr["logits"])[0] / len(a.gate_models)
+            m_te = m_te + gate_scores(g_te["logits"])[0] / len(a.gate_models)
         rej_val, rej_test = m_tr[is_val] < a.gate_tau, m_te < a.gate_tau
-        info.update(gate_tau=a.gate_tau, train_false_reject=round(100 * (m_tr < a.gate_tau).float().mean().item(), 2))
+        info.update(gate_models=a.gate_models, gate_tau=a.gate_tau,
+                    train_false_reject=round(100 * (m_tr < a.gate_tau).float().mean().item(), 2))
+        if a.tiebreak_knn:   # uncertain gate (mass in the band) -> DINOv2 kNN decides, threshold from the LOSO splits
+            tau_knn, folds = fit_tau_knn(feats, a.root, a.seed, a.k)
+            bank = feats["z"][~is_val]
+            lo, hi = a.band
+            b_val = (m_tr[is_val] > lo) & (m_tr[is_val] < hi)
+            b_te = (m_te > lo) & (m_te < hi)
+            rej_val = torch.where(b_val, knn_score(z, bank, a.k) < tau_knn, rej_val)
+            rej_test = torch.where(b_te, knn_score(test["z"], bank, a.k) < tau_knn, rej_test)
+            info.update(tiebreak_knn=True, band=a.band, tau_knn=tau_knn, n_test_in_band=int(b_te.sum()))
+            print(f"kNN tiebreaker: {int(b_te.sum())} test images in band {a.band}, tau_knn {tau_knn:.4f}")
         print(f"ImageNet gate: rejects {info['train_false_reject']}% of training images (all known superclasses)")
 
     # 2. novelty split: refit the subclass threshold given the superclass rule; 2-fold cross-fit report
@@ -160,7 +179,7 @@ def main():
     assert test["names"] == data.list_test_images(a.root), "test feature rows don't match test_images/ order"
     assert len(df) == EXPECTED_ROWS, len(df)
 
-    name = f"{run}_{a.super_rule}super"
+    name = f"{run}_{a.tag or a.super_rule + 'super'}"
     os.makedirs(os.path.join(a.out, "submissions"), exist_ok=True)
     os.makedirs(os.path.join(a.out, "results"), exist_ok=True)
     path = os.path.join(a.out, "submissions", name + ".csv")
