@@ -64,6 +64,18 @@ def extract(root, out, device, batch_size=64, per_class=30):
         print("saved", emb_path(out, which))
 
 
+@torch.no_grad()
+def embed_paths(paths, device, batch_size=64):
+    """Unit-norm CLIP ViT-L/14 image embeddings for a list of image files (same preprocessing as extract)."""
+    from PIL import Image
+    model, preprocess, _ = _load()
+    model = model.to(device)
+    embs = []
+    for i in range(0, len(paths), batch_size):
+        x = torch.stack([preprocess(Image.open(p).convert("RGB")) for p in paths[i:i + batch_size]]).to(device)
+        embs.append(F.normalize(model.encode_image(x).float(), dim=1).cpu())
+    return torch.cat(embs)
+
 def vocabulary(extra_novel=EXTRA_NOVEL):
     from timm.data import ImageNetInfo
     info = ImageNetInfo()

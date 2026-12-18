@@ -63,13 +63,18 @@ def head_predictions(out, strategy, seed, which):
     return sup, sub, s_sub < st["params"]["sub"]["tau"]
 
 
-def gate_novel(out, which, soft=False):
-    """Per-image superclass 'novel' vote from v4's ImageNet gate (supervised ViT-B). Hard: mass on bird/dog/reptile
-    < 0.5. Soft: 1 - mass, so a cluster's mean is the average probability of 'something else'."""
+def gate_novel(out, which, soft=False, gate="vitb"):
+    """Per-image superclass 'novel' vote from the ImageNet-label gate(s). Hard: mass on bird/dog/reptile < 0.5.
+    Soft: 1 - mass, so a cluster's mean is the average probability of 'something else'.
+    gate='vitb' (v4-v10): supervised ViT-B only. gate='vitb_or_beit' (v12): novel if ViT-B OR BEiT-v2-L puts < 0.5
+    on bird/dog/reptile. Chosen with the synthetic shift set (synth_variants.py): BEiT recognises fish that ViT-B
+    maps to bird/reptile classes."""
     c2s = class_to_super()
-    p = torch.load(gate_path(out, which, "supervised"), weights_only=False)["logits"].float().softmax(1)
-    m = p[:, c2s >= 0].sum(1)
-    return (1 - m) if soft else (m < 0.5)
+    m = lambda tag: torch.load(gate_path(out, which, tag), weights_only=False)["logits"].float().softmax(1)[:, c2s >= 0].sum(1)
+    mv = m("supervised")
+    if gate == "vitb_or_beit":
+        mv = torch.minimum(mv, m("beitv2_l"))
+    return (1 - mv) if soft else (mv < 0.5)
 
 
 def nn_superclass(X_lab, ys_lab, X_unl, k=10):
@@ -165,6 +170,7 @@ def main():
     ap.add_argument("--seeds", type=int, nargs="+", default=[0], help="k-means seeds; several k x seeds -> consensus")
     ap.add_argument("--referee", action="store_true",
                     help="BEiT-L + CLIP-L superclass consensus overrides the label of kept images (final_gate.py)")
+    ap.add_argument("--gate", default="vitb", choices=["vitb", "vitb_or_beit"], help="per-image novel vote for clusters")
     ap.add_argument("--nn_super", action="store_true",
                     help="new-breed clusters take the superclass of their 10 nearest training images")
     a = ap.parse_args()
@@ -188,12 +194,12 @@ def main():
         return
 
     X_te, fte = features(a.out, "test")
-    g_te = gate_novel(a.out, "test")
+    g_te = gate_novel(a.out, "test", gate=a.gate)
     sup_te, sub_te, rej_te = head_predictions(a.out, a.strategy, a.seed, "test")
     vote_sup = nn_superclass(X_tr, ftr["y_super"], X_te) if a.nn_super else None
     sp, bp = run_variant(X_tr, ftr["y_super"], ftr["y_sub"], X_te, g_te, sup_te, sub_te, rej_te, a.k, a.seeds,
                          a.dom, a.min_train[0], a.min_frac[0], vote_sup)
-    st = {"k": a.k, "seeds": a.seeds, "nn_super": a.nn_super}
+    st = {"k": a.k, "seeds": a.seeds, "nn_super": a.nn_super, "gate": a.gate}
     if a.referee:
         # kept images where BEiT-L and CLIP-L (both pretrained, independent of our training) agree on a different
         # bird/dog/reptile than ours: take their superclass; subclass becomes a new breed of it
